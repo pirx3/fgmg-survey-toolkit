@@ -1,0 +1,58 @@
+name: CI & Portable Windows Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-type-test:
+    name: Lint, Type Check & Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Ruff format check
+        run: uv run ruff format --check .
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Mypy type check
+        run: uv run mypy src/
+      - name: Pytest (headless Qt)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run pytest -v
+
+  build-windows-portable:
+    name: Build Portable Windows ZIP
+    needs: lint-type-test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install dependencies + PyInstaller
+        run: uv sync --group packaging
+      - name: Run Windows unit tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: uv run pytest -v
+      - name: Build portable ZIP (DataPlotter.exe + dataplotter-cli.exe)
+        run: uv run python packaging/build_portable.py
+      - name: Smoke-test bundled CLI executable
+        shell: pwsh
+        run: |
+          .\dist\DataPlotter\dataplotter-cli.exe --help
+          .\dist\DataPlotter\dataplotter-cli.exe version
+      - name: Upload portable Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DataPlotter-win64-portable
+          path: dist/DataPlotter-v*-win64.zip

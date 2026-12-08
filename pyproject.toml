@@ -1,0 +1,56 @@
+[project]
+name = "dataplotter-qt"
+version = "0.1.0"
+description = "QGIS-independent desktop (PySide6) and batch CLI (Typer) hydrographic QC & reporting toolkit"
+readme = "README.md"
+authors = [
+    { name = "Paul Rybinski", email = "pirx3@posteo.net" },
+]
+requires-python = ">=3.13"
+dependencies = [
+    "matplotlib>=3.10.0",
+    "numpy>=2.2.0",
+    "openpyxl>=3.1.0",
+    "pandas>=2.2.0",
+    "pillow>=11.0.0",
+    "plotly>=6.0.0",
+    "pyproj>=3.7.0",
+    "pyside6-essentials>=6.8.0",
+    "typer>=0.15.0",
+]
+
+[project.scripts]
+dataplotter = "dataplotter_qt.gui.app:main"
+dataplotter-cli = "dataplotter_qt.cli:app"
+
+[dependency-groups]
+dev = [
+    "mypy>=1.15.0",
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+packaging = [
+    "pyinstaller>=6.12.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.24,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+check_untyped_defs = true
+disallow_untyped_defs = false
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
