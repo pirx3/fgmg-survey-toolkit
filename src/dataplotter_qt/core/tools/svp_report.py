@@ -64,31 +64,31 @@ def _has_nonzero_series(df: pd.DataFrame, column: str) -> bool:
 
 
 def _build_header_blocks(stats: SvpStats, title: str) -> tuple[str, str, str]:
-    """Build super-title, left metadata block, and right statistics block."""
+    """Build super-title, left metadata block, and right statistics block (legacy layout)."""
     left_parts: list[str] = []
     if stats.vessel_name:
-        left_parts.append(f"Vessel: {stats.vessel_name}")
+        left_parts.append(f"\nVessel: {stats.vessel_name}")
     if stats.svp_number is not None:
-        left_parts.append(f"\nProfile No.: {stats.svp_number}")
+        left_parts.append(f"\n\nProfile No.: {stats.svp_number}")
     if stats.probe_type:
-        left_parts.append(f"Probe Type: {stats.probe_type}")
+        left_parts.append(f"\nProbe Type: {stats.probe_type}")
     if stats.date:
-        left_parts.append(f"\nDate: {stats.date}")
+        left_parts.append(f"\n\nDate: {stats.date}")
     if stats.time:
-        left_parts.append(f"Time: {stats.time} UTC")
-    left_parts.append(f"\nLat: {decimal_degrees_to_ddm(stats.lat, is_lat=True)}")
-    left_parts.append(f"Lon: {decimal_degrees_to_ddm(stats.lon, is_lat=False)}")
-    left_parts.append(f"\nNumber of Samples: {stats.count_samples}")
+        left_parts.append(f"\nTime: {stats.time} UTC")
+    left_parts.append(f"\n\nLat: {decimal_degrees_to_ddm(stats.lat, is_lat=True)}")
+    left_parts.append(f"\nLon: {decimal_degrees_to_ddm(stats.lon, is_lat=False)}")
+    left_parts.append(f"\n\nNumber of Samples: {stats.count_samples}")
     if stats.max_depth is not None:
-        left_parts.append(f"Max Depth: {stats.max_depth:.1f} m")
+        left_parts.append(f"\nMax Depth: {stats.max_depth:.1f} m \n")
 
     right_parts: list[str] = []
     if stats.mean_sv is not None:
         right_parts.append(f"Mean SV: {stats.mean_sv:.1f} m/s")
     if stats.surface_sv is not None:
-        right_parts.append(f"SV at min Depth: {stats.surface_sv:.1f} m/s")
+        right_parts.append(f"\nSV at min Depth: {stats.surface_sv:.1f} m/s")
     if stats.bottom_sv is not None:
-        right_parts.append(f"SV at max Depth: {stats.bottom_sv:.1f} m/s")
+        right_parts.append(f"\nSV at max Depth: {stats.bottom_sv:.1f} m/s")
 
     if (
         stats.min_temp is not None
@@ -97,7 +97,7 @@ def _build_header_blocks(stats: SvpStats, title: str) -> tuple[str, str, str]:
         and any(v != 0 for v in (stats.min_temp, stats.max_temp, stats.mean_temp))
     ):
         right_parts.append(
-            f"\nMin Temp: {stats.min_temp:.1f} °C\n"
+            f"\n\nMin Temp: {stats.min_temp:.1f} °C\n"
             f"Max Temp: {stats.max_temp:.1f} °C\n"
             f"Mean Temp: {stats.mean_temp:.1f} °C"
         )
@@ -109,7 +109,7 @@ def _build_header_blocks(stats: SvpStats, title: str) -> tuple[str, str, str]:
         and any(v != 0 for v in (stats.min_sal, stats.max_sal, stats.mean_sal))
     ):
         right_parts.append(
-            f"\nMin Salinity: {stats.min_sal:.1f} psu\n"
+            f"\n\nMin Salinity: {stats.min_sal:.1f} psu\n"
             f"Max Salinity: {stats.max_sal:.1f} psu\n"
             f"Mean Salinity: {stats.mean_sal:.1f} psu"
         )
@@ -120,7 +120,7 @@ def _build_header_blocks(stats: SvpStats, title: str) -> tuple[str, str, str]:
     if stats.client_name:
         sup_parts.append(stats.client_name)
 
-    return "\n\n".join(sup_parts), "\n".join(left_parts), "\n".join(right_parts)
+    return "\n\n".join(sup_parts), "".join(left_parts), "".join(right_parts)
 
 
 def make_svp_figure(
@@ -146,8 +146,8 @@ def make_svp_figure(
     pos = (left, bottom, right - left, top - bottom)
     ax_sv.set_position(pos)
 
-    ax_sv.set_title(title_left, loc="left", fontsize=8, pad=36)
-    ax_sv.set_title(title_right, loc="right", fontsize=8, pad=36)
+    ax_sv.set_title(title_left, loc="left", fontsize=8)
+    ax_sv.set_title(title_right, loc="right", fontsize=8)
     fig.suptitle(super_title, fontsize=10, weight="bold", y=0.96)
 
     depth = df["Depth"].to_numpy()
@@ -163,7 +163,7 @@ def make_svp_figure(
             color=COLOR_SV,
             linewidth=2.0,
             linestyle="solid",
-            alpha=0.85,
+            alpha=0.8,
         )
         ax_sv.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
         ax_sv.set_xlabel("Sound Velocity (m/s)", fontsize=7)
@@ -189,12 +189,12 @@ def make_svp_figure(
             color=COLOR_TEMP,
             linewidth=2.0,
             linestyle="solid",
-            alpha=0.85,
+            alpha=0.8,
         )
         if not has_sv:
             ax_temp.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax_temp.set_xlabel("Temperature (°C)", fontsize=7, color=COLOR_TEMP)
-        ax_temp.tick_params(axis="x", labelcolor=COLOR_TEMP, labelsize=7)
+        ax_temp.set_xlabel("Temperature (°C)", fontsize=7)
+        ax_temp.tick_params(axis="x", labelcolor="black", labelsize=7)
         ax_temp.set_xlim(
             float(np.nanmin(temp_vals)) - 2.0, float(np.nanmax(temp_vals)) + 2.0
         )
@@ -213,12 +213,12 @@ def make_svp_figure(
             color=COLOR_SAL,
             linewidth=2.0,
             linestyle="solid",
-            alpha=0.85,
+            alpha=0.8,
         )
         if not has_sv and not has_temp:
             ax_sal.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax_sal.spines["top"].set_position(("outward", 28 if has_temp else 0))
-        ax_sal.set_xlabel("Salinity (psu)", fontsize=7, color=COLOR_SAL)
+        ax_sal.spines["top"].set_position(("outward", 30 if has_temp else 0))
+        ax_sal.set_xlabel("Salinity (psu)", fontsize=7)
         ax_sal.tick_params(axis="x", labelcolor=COLOR_SAL, labelsize=7)
         ax_sal.set_xlim(
             float(np.nanmin(sal_vals)) - 2.0, float(np.nanmax(sal_vals)) + 3.0
@@ -244,10 +244,11 @@ def make_svp_figure(
             legend_handles,
             legend_labels,
             loc="lower left",
-            bbox_to_anchor=(0.10, 0.065),
+            bbox_to_anchor=(0.100, 0.070),
             frameon=False,
             fontsize=7,
-            ncol=len(legend_handles),
+            framealpha=0.5,
+            facecolor=FACECOLOR_DEFAULT,
         )
 
     add_optional_logos(
@@ -556,11 +557,8 @@ def run_svp_report(
 
     result = SvpReportResult(output_folder=out_dir)
     combined_pdf_path = out_dir / f"{timestamp}_SVP_Report.pdf"
-    combined_pdf: PdfPages | None = (
-        None
-        if config.individual_pdfs
-        else PdfPages(combined_pdf_path, metadata=pdf_metadata)
-    )
+    combined_pdf = PdfPages(combined_pdf_path, metadata=pdf_metadata)
+    individual_pdf_files: list[Path] = []
 
     _emit(log, "info", f"Found {len(files)} SVP file(s) in {config.input_path}")
 
@@ -617,14 +615,14 @@ def run_svp_report(
                     result.png_files.append(png_path)
                     _emit(log, "info", f"Saved PNG: {png_path.name}")
 
+                combined_pdf.savefig(fig, dpi=DPI_DEFAULT)
+
                 if config.individual_pdfs:
                     ind_pdf_path = out_dir / f"{svp_path.stem}.pdf"
                     with PdfPages(ind_pdf_path, metadata=pdf_metadata) as single_pdf:
-                        single_pdf.savefig(fig)
-                    result.pdf_files.append(ind_pdf_path)
-                    _emit(log, "info", f"Saved PDF: {ind_pdf_path.name}")
-                elif combined_pdf is not None:
-                    combined_pdf.savefig(fig)
+                        single_pdf.savefig(fig, dpi=DPI_DEFAULT)
+                    individual_pdf_files.append(ind_pdf_path)
+                    _emit(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
             finally:
                 plt.close(fig)
 
@@ -634,17 +632,16 @@ def run_svp_report(
         cancelled = True
         raise
     finally:
-        if combined_pdf is not None:
-            combined_pdf.close()
+        combined_pdf.close()
         if cancelled and combined_pdf_path.exists():
             combined_pdf_path.unlink(missing_ok=True)
 
-    if not config.individual_pdfs:
-        if result.processed_count > 0:
-            result.pdf_files.append(combined_pdf_path)
-            _emit(log, "success", f"Saved combined PDF: {combined_pdf_path}")
-        elif combined_pdf_path.exists():
-            combined_pdf_path.unlink()
+    if result.processed_count > 0:
+        result.pdf_files.append(combined_pdf_path)
+        result.pdf_files.extend(individual_pdf_files)
+        _emit(log, "success", f"Saved combined PDF: {combined_pdf_path}")
+    elif combined_pdf_path.exists():
+        combined_pdf_path.unlink()
 
     if result.processed_count == 0:
         raise RuntimeError("No SVP files were successfully processed.")
@@ -660,6 +657,14 @@ def run_svp_report(
     _check_cancelled(cancel_event)
     if config.save_html:
         include_js: bool | str = True if config.offline_html else "cdn"
+        combined_html_path = out_dir / f"{timestamp}_SVP_Report.html"
+        combined_html_fig = make_svp_plotly_figure(result.profiles, title=config.title)
+        combined_html_fig.write_html(
+            str(combined_html_path), include_plotlyjs=include_js
+        )
+        result.html_files.append(combined_html_path)
+        _emit(log, "success", f"Saved combined interactive HTML: {combined_html_path}")
+
         if config.individual_pdfs:
             for profile in result.profiles:
                 _check_cancelled(cancel_event)
@@ -669,15 +674,9 @@ def run_svp_report(
                 result.html_files.append(html_path)
             _emit(
                 log,
-                "success",
-                f"Saved {len(result.html_files)} interactive HTML file(s)",
+                "info",
+                f"Saved {len(result.profiles)} individual interactive HTML file(s)",
             )
-        else:
-            html_path = out_dir / f"{timestamp}_SVP_Report.html"
-            html_fig = make_svp_plotly_figure(result.profiles, title=config.title)
-            html_fig.write_html(str(html_path), include_plotlyjs=include_js)
-            result.html_files.append(html_path)
-            _emit(log, "success", f"Saved interactive HTML: {html_path}")
 
     if progress:
         progress(100)

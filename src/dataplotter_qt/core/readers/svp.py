@@ -11,7 +11,9 @@ import pandas as pd
 
 from dataplotter_qt.core.models import LogCallback, SvpProfile, SvpStats
 
-SUPPORTED_SVP_EXTENSIONS: frozenset[str] = frozenset({".unb", ".asvp", ".s01", ".m1"})
+SUPPORTED_SVP_EXTENSIONS: frozenset[str] = frozenset(
+    {".unb", ".asvp", ".s01", ".m1", ".kmall"}
+)
 
 _UNB_DATA_ROW_RE = re.compile(r"^\s*\d+\s+[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?")
 _ASVP_HEADER_RE = re.compile(
@@ -591,6 +593,55 @@ def read_m1_file(
     return SvpProfile(source_path=path, data=df, stats=stats)
 
 
+def read_kmall_svp_file(
+    path: Path,
+    *,
+    remove_zero_depth: bool = True,
+    max_depth: float | None = None,
+    vessel_name: str = "",
+    project_name: str = "",
+    client_name: str = "",
+    log: LogCallback | None = None,
+) -> SvpProfile:
+    """Read the first `#SVP` sound velocity profile from a Kongsberg `.kmall` file."""
+    from dataplotter_qt.core.readers.kmall import read_kmall_svp_casts
+
+    casts = read_kmall_svp_casts(path, log=log)
+    if len(casts) > 1:
+        _emit(
+            log,
+            "info",
+            f"{path.name}: contains {len(casts)} unique #SVP casts; using first cast "
+            f"(use KMALL Extractor to export all casts individually).",
+        )
+    cast = casts[0]
+    df = _filter_depth(
+        cast.data.copy(),
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
+    )
+    if df.empty:
+        raise ValueError(
+            f"No valid SVP samples remain after filtering in KMALL file: {path.name}"
+        )
+
+    date_str = cast.timestamp_utc.strftime("%d/%m/%Y") if cast.timestamp_utc else None
+    time_str = cast.timestamp_utc.strftime("%H:%M") if cast.timestamp_utc else None
+    stats = compute_svp_stats(
+        df,
+        filename=path.name,
+        date_str=date_str,
+        time_str=time_str,
+        lat=cast.lat,
+        lon=cast.lon,
+        probe_type=f"KMALL ({cast.sensor_format})" if cast.sensor_format else "KMALL",
+        vessel_name=vessel_name,
+        project_name=project_name,
+        client_name=client_name,
+    )
+    return SvpProfile(source_path=path, data=df, stats=stats)
+
+
 def read_svp_file(
     path: Path,
     *,
@@ -601,7 +652,7 @@ def read_svp_file(
     client_name: str = "",
     log: LogCallback | None = None,
 ) -> SvpProfile:
-    """Dispatch reading to UNB, ASVP, MVP S01, or MVP M1 reader based on extension."""
+    """Dispatch reading to UNB, ASVP, MVP S01, MVP M1, or Kongsberg KMALL reader."""
     ext = path.suffix.lower()
     if ext == ".unb":
         return read_unb_file(
@@ -635,6 +686,16 @@ def read_svp_file(
         )
     if ext == ".m1":
         return read_m1_file(
+            path,
+            remove_zero_depth=remove_zero_depth,
+            max_depth=max_depth,
+            vessel_name=vessel_name,
+            project_name=project_name,
+            client_name=client_name,
+            log=log,
+        )
+    if ext == ".kmall":
+        return read_kmall_svp_file(
             path,
             remove_zero_depth=remove_zero_depth,
             max_depth=max_depth,

@@ -155,6 +155,11 @@ def build_cli_command(
         )
         _add_opt(parts, "--start", values.get("start_time"))
         _add_opt(parts, "--end", values.get("end_time"))
+        kmall_pos = values.get("kmall_position_sensor")
+        if kmall_pos and str(kmall_pos) != "Primary (Active)":
+            _add_opt(parts, "--kmall-sensor", kmall_pos)
+        if values.get("kmall_resample_1hz") is False:
+            parts.append("--kmall-native-rate")
         _add_bool(parts, "--png", "--no-png", values.get("save_png"), default=False)
         _add_bool(parts, "--csv", "--no-csv", values.get("save_csv"), default=True)
         _add_bool(parts, "--html", "--no-html", values.get("save_html"), default=True)
@@ -201,6 +206,11 @@ def build_cli_command(
         )
         _add_opt(parts, "--start", values.get("start_time"))
         _add_opt(parts, "--end", values.get("end_time"))
+        kmall_hdg = values.get("kmall_heading_sensor")
+        if kmall_hdg and str(kmall_hdg) != "Primary (Active)":
+            _add_opt(parts, "--kmall-sensor", kmall_hdg)
+        if values.get("kmall_resample_1hz") is False:
+            parts.append("--kmall-native-rate")
         _add_bool(parts, "--png", "--no-png", values.get("save_png"), default=False)
         _add_bool(parts, "--csv", "--no-csv", values.get("save_csv"), default=True)
         _add_bool(parts, "--html", "--no-html", values.get("save_html"), default=True)
@@ -282,7 +292,7 @@ def build_cli_command(
         _add_opt(parts, "--start", values.get("start_date"))
         _add_opt(parts, "--end", values.get("end_date"))
         _add_bool(parts, "--pdf", "--no-pdf", values.get("save_pdf"), default=True)
-        _add_bool(parts, "--png", "--no-png", values.get("save_png"), default=True)
+        _add_bool(parts, "--png", "--no-png", values.get("save_png"), default=False)
         _add_bool(parts, "--csv", "--no-csv", values.get("save_csv"), default=True)
         _add_bool(parts, "--html", "--no-html", values.get("save_html"), default=True)
         _add_bool(
@@ -290,6 +300,43 @@ def build_cli_command(
             "--offline-html",
             "--cdn-html",
             values.get("offline_html"),
+            default=True,
+        )
+
+    elif tool_id == "kmall_extractor":
+        parts.append("kmall-extract")
+        parts.append(_quote(str(values.get("input_path") or "<KMALL_FILE_OR_FOLDER>")))
+        _add_opt(parts, "--out", values.get("output_folder"))
+        _add_bool(parts, "--svp", "--no-svp", values.get("extract_svp"), default=True)
+        _add_bool(
+            parts,
+            "--position",
+            "--no-position",
+            values.get("extract_position"),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--heading",
+            "--no-heading",
+            values.get("extract_heading"),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--motion",
+            "--no-motion",
+            values.get("extract_motion"),
+            default=True,
+        )
+        _add_bool(
+            parts, "--1hz", "--native-rate", values.get("resample_1hz"), default=True
+        )
+        _add_bool(
+            parts,
+            "--full-csv",
+            "--minimal-csv",
+            values.get("export_full_metadata"),
             default=True,
         )
 

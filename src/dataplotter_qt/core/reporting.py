@@ -86,11 +86,19 @@ def add_logo(
     zoom: float = LOGO_ZOOM,
     max_size: int = LOGO_FIT_SIZE,
 ) -> None:
-    """Attach a resized logo image to `ax` using axes-fraction coordinates."""
+    """Attach a crisp logo image to `ax` matching legacy physical size at 300+ DPI."""
     with Image.open(image_path) as raw_img:
-        resized = resize_logo(raw_img.convert("RGBA"), max_size=max_size)
+        rgba = raw_img.convert("RGBA")
+        orig_max = max(rgba.size)
+        # Preserve the exact physical footprint of legacy resize_logo(max_size) * zoom,
+        # while retaining up to 4x pixel density so 300 DPI PDFs remain sharp.
+        fit_dim = min(orig_max, max_size)
+        high_res_cap = max(max_size * 4, 1000)
+        resized = resize_logo(rgba, max_size=high_res_cap)
+        actual_max = max(resized.size)
         arr = np.asarray(resized)
-    imagebox = OffsetImage(arr, zoom=zoom)
+    effective_zoom = zoom * (fit_dim / actual_max) if actual_max > 0 else zoom
+    imagebox = OffsetImage(arr, zoom=effective_zoom)
     ab = AnnotationBbox(imagebox, location, xycoords="axes fraction", frameon=False)
     ax.add_artist(ab)
 

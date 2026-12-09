@@ -1,0 +1,122 @@
+# Kongsberg KMALL Implementation Guide
+
+DataPlotter Qt includes native, high-speed support for **Kongsberg `.kmall`** multibeam binary files (Seafloor Information System — SIS v5), both through a dedicated **KMALL Extractor** tool (for batch ASCII export) and via direct `.kmall` input in **SVP Report**, **SVP Comparison**, **DGNSS Verification**, and **Heading Verification**.
+
+---
+
+## 1. Architecture & Performance
+
+The binary reader lives in [`src/dataplotter_qt/core/readers/kmall.py`](../src/dataplotter_qt/core/readers/kmall.py) and follows the **Kongsberg Maritime KMALL format specification (EMdgmFormat Rev J)** and **Val Schmidt's [`valschmidt/kmall`](https://github.com/valschmidt/kmall)** (BSD-2-Clause) parsing conventions.
+
+- **Zero extra dependencies:** Built purely on Python stdlib `struct` + `numpy` / `pandas` / `pyproj`.
+- **Seek-based skipping:** Every KMALL datagram begins with a 20-byte `EMdgmHeader` containing `numBytesDgm` (`uint32`) and `dgmType` (`4s`). Large bathymetry (`#MRZ`) and water-column (`#MWC`) packets — typically >95% of file size — are skipped via `file.seek()`.
+- **Vectorized `#SKM` decoding:** High-rate (100 Hz) `#SKM` motion/heading arrays are decoded directly from the binary buffer via a strided NumPy structured `dtype` (`np.frombuffer`) rather than per-sample Python loops.
+- **Measured throughput:** Scanning and unpacking `#IIP`, `#SVP`, `#SPO` (9,000+ epochs), and `#SKM` (~180,000 attitude samples) from a **451 MB** EM2040 `.kmall` file completes in **~0.3 s**.
+
+---
+
+## 2. Supported KMALL Datagrams & Sensor Detection
+
+| Datagram | Purpose | Binary Struct / Notes |
+| --- | --- | --- |
+| **`#IIP`** | Installation Parameters | Extracts `SYSTEM:` model and installed `POSI_1`..`POSI_3` / `ATTI_1`..`ATTI_2` sensor formats and `U=ACTIVE` / `U=PASSIVE` roles. |
+| **`#SVP`** | Sound Velocity Profile | 28-byte header (`numBytesCmnPart`, `numSamples`, `sensorFormat` e.g. `S00`/`S01`, `time_sec`, `lat`, `lon`) + 20-byte points (`<ffIff`: Depth, SV, padding, Temp, Salinity). Deduplicated across multi-file runs by `(timestamp, count, first_sv, last_sv, max_depth)`. |
+| **`#SPO`** | Position Sensor | 8-byte `EMdgmScommon` (`sensorSystem`, `sensorStatus`) + 40-byte `EMdgmSPOdataBlock` (`timeFromSensor_sec/nanosec`, `posFixQuality`, `correctedLat`, `correctedLong`, `SOG`, `COG`, `ellipsoidHeight`). Uses sensor timestamp when non-zero (falls back to datagram header time). Filters Kongsberg unavailable coordinate sentinels (`200.0°`). |
+| **`#SKM`** | Attitude / Heading (`#KMB`) | 12-byte `EMdgmSKMinfo` (`sensorSystem`, `sensorStatus`, `numSamplesArray`, `numBytesPerSample`) + strided 60-byte `KMbinary` headers (`time_sec/nanosec`, `lat`, `lon`, `height`, `roll`, `pitch`, `heading`, `heave`). |
+
+### Primary vs. Secondary Sensor Resolution
+Kongsberg logs multiple position (`#SPO`) and motion/heading (`#SKM`) sensors distinguished by `sensorSystem` (`0` = System 1, `1` = System 2, …):
+1. `#IIP` installation parameters (`POSI_1` → ID `0`, `POSI_2` → ID `1`; `ATTI_1` → ID `0`, `ATTI_2` → ID `1`) explicitly mark each configured sensor as `U=ACTIVE` (**Primary**) or `U=PASSIVE` (**Secondary**).
+2. If `#IIP` is absent or incomplete, `sensorStatus & 0x0001` (`1` = Active/Primary, `0` = Passive/Secondary) is used as fallback.
+
+Users can select a sensor in DGNSS/Heading Verification by role or explicit ID:
+- `Primary (Active)` *(default)*
+- `Secondary (Passive)`
+- `Position System 1 (ID 0)` / `Position System 2 (ID 1)` (DGNSS)
+- `Attitude System 1 (ID 0)` / `Attitude System 2 (ID 1)` (Heading)
+
+---
+
+## 3. Timestamp Resampling (100 Hz / 5 Hz → 1 Hz) & Geodesy
+
+In real EM2040 logs, `#SPO` position records often arrive at 5 Hz with sub-second offsets (e.g., `.044 s`, `.100 s`), while `#SKM` attitude/motion records log at ~100 Hz. Meanwhile, post-processed NRCAN / Inertial Explorer PPP `.pos` files are typically 1 Hz on exact whole seconds (`.00 s`).
+
+Implemented in [`core/readers/kmall.py`](../src/dataplotter_qt/core/readers/kmall.py) (`_interpolate_to_1hz_grid`, `resample_position_1hz`, `resample_heading_1hz`), the default 1 Hz resampling (`resample_1hz=True`) uses **gap-safe pointwise linear/circular interpolation onto exact whole-second UTC epochs** rather than boxcar averaging or nearest-neighbor snapping:
+
+### Step-by-Step Algorithm
+1. **Sort & Deduplicate Timestamps:** Raw sensor epochs (`time_sec + time_nanosec * 1e-9`) are stably sorted and filtered to strictly increasing timestamps (`diff > 0`).
+2. **Whole-Second UTC Grid:** Builds an exact 1.0 s grid from `ceil(t_first)` to `floor(t_last)` (e.g., `00:59:42`, `00:59:43`, …) so timestamps match 1 Hz PPP `.pos` epochs directly during inner-join merges.
+3. **Gap Guard (`max_gap_sec = 2.0 s`):** For each grid point `g`, locates the immediately bracketing raw samples `t_left <= g <= t_right` via `np.searchsorted`. Any grid point whose bracketing span `t_right - t_left > 2.0 s` is dropped so logging dropouts or line breaks are never fabricated.
+4. **Pointwise Linear & Circular Interpolation:**
+   - **Linear channels (`Roll`, `Pitch`, `Heave`, `Lat`, `Lon`, `Height`, `SOG`, `FixQuality`):** Evaluated at each exact whole second via `np.interp(grid, t_u, vals)` from the two immediately bracketing samples (at 100 Hz those samples are only **10 ms apart**, e.g., `.991 s` and `.001 s`, yielding the exact instantaneous state at `.000 s`).
+   - **Angular channels (`Heading`, `COG`):** Converted to radians, unwrapped across the `0° / 360°` boundary with `np.unwrap(np.deg2rad(vals))`, linearly interpolated with `np.interp`, and wrapped back into `[0°, 360°)` — preventing `~180°` wrap spikes when crossing North.
+5. **Automatic UTM Projection:** After interpolating `Lat` and `Lon` to 1 Hz, `wgs84_to_utm()` in [`core/geodesy.py`](../src/dataplotter_qt/core/geodesy.py) projects the 1 Hz positions into UTM Easting/Northing via `pyproj` (and `meridian_convergence_array()` computes meridian convergence when geographic metadata is requested).
+
+### Why This Method (and When to Use Native Rate)
+- **Zero time-skew bias:** Nearest-neighbor rounding shifts sub-second samples (e.g., 100 ms at 2.8 m/s ≈ 28 cm along-track bias in Dynamic DGNSS Verification), while 1-second boxcar averaging smears dynamic turns and roll/pitch peaks. Pointwise interpolation evaluates the exact instantaneous sensor value at `.000 s` to match 1 Hz instantaneous PPP epochs.
+- **No anti-aliasing low-pass filter:** Because 1 Hz resampling samples the instantaneous state rather than low-pass filtering, high-frequency motion energy above 0.5 Hz (Nyquist) is not attenuated. This is ideal for epoch-by-epoch comparison of two synchronized sensors (e.g., Primary vs. Secondary MRU or Heading vs. PPP). For full high-frequency wave/roll/heave dynamics or spectral analysis, uncheck **Resample Position, Heading & Motion to 1 Hz** (GUI) or pass `--native-rate` / `--kmall-native-rate` (CLI) to export the raw 5–100 Hz stream untouched with microsecond timestamps.
+
+---
+
+## 4. Two Ways to Work with `.kmall` Files
+
+### Workflow A — Dedicated **KMALL Extractor** (Recommended for Multi-File Sessions)
+Implemented in [`src/dataplotter_qt/core/tools/kmall_extractor.py`](../src/dataplotter_qt/core/tools/kmall_extractor.py) and registered in the GUI sidebar under **Data Extraction → KMALL Extractor**.
+
+Accepts a **single `.kmall` file** or an **entire folder of `.kmall` files** (searched recursively and merged chronologically) and writes reusable ASCII outputs ready for DGNSS Verification, Heading Verification, SVP Report/Comparison, System Comparison, or Qinsy/SIS:
+
+| Dataset | Output File Pattern | Columns / Format |
+| --- | --- | --- |
+| **SVP** | `<idx>_<prefix>_<YYYYMMDD_HHMM>.asvp` | Standard Kongsberg `.asvp` (`Depth SV`) |
+| **SVP CTD** *(full metadata)* | `<idx>_<prefix>_<YYYYMMDD_HHMM>_ctd.csv` | `Depth,SV,Temp,Salinity` (written when Temp/Salinity are non-zero) |
+| **Position (Qinsy-ready)** | `<prefix>_POS_<Primary\|Secondary>_ID<n>_<1Hz\|native>_UTM.txt` | `Datetime,Easting,Northing` (UTC) |
+| **Position (Full)** | `<prefix>_POS_<Primary\|Secondary>_ID<n>_<1Hz\|native>_Full.csv` | `Datetime,Lat,Lon,Height,Easting,Northing,SOG,COG,FixQuality` |
+| **Heading (Qinsy-ready)** | `<prefix>_HDG_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Heading` (UTC) |
+| **Motion (Roll/Pitch/Heave)** | `<prefix>_MOT_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Roll,Pitch,Heave` (UTC) |
+| **Attitude (Full)** | `<prefix>_ATT_<Primary\|Secondary>_ID<n>_<1Hz\|native>_Full.csv` | `Datetime,Heading,Roll,Pitch,Heave` |
+| **Summary** | `<prefix>_kmall_summary.txt` | Echo sounder model, sensor inventory, epoch counts, and output filenames |
+
+> **Tip — Primary vs. Secondary Comparison:** Run **KMALL Extractor** on a folder of `.kmall` files, then load the exported `POS_Primary_*_UTM.txt` and `POS_Secondary_*_UTM.txt` directly into **DGNSS Verification** (or `HDG_Primary_*.txt` and `HDG_Secondary_*.txt` into **System Comparison**) to compare the vessel's primary and backup sensors directly!
+
+### Workflow B — Direct `.kmall` Input in Existing Tools
+For quick single-file checks, `.kmall` files can be selected directly without pre-extraction:
+- **SVP Report (`svp-report`) & SVP Comparison (`svp-compare`):** `.kmall` is dispatched automatically in [`core/readers/svp.py`](../src/dataplotter_qt/core/readers/svp.py) (`SUPPORTED_SVP_EXTENSIONS`). Reads Depth, SV, Temp, Salinity, timestamp, and Lat/Lon from `#SVP`.
+- **DGNSS Verification (`dgnss-verify`):** Select a `.kmall` file as Observed (or Reference) GNSS and choose **KMALL Position Sensor** under *Advanced Parameters* (remember to set Observed Time System to `UTC`, matching KMALL timestamps).
+- **Heading Verification (`heading-verify`):** Select a `.kmall` file as Observed Heading and choose **KMALL Heading Sensor** under *Advanced Parameters* (Observed Heading Time System = `UTC`).
+
+---
+
+## 5. CLI Quick Reference
+
+```bash
+# Batch-extract all .kmall files in a folder at 1 Hz whole-second UTC
+dataplotter-cli kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz
+
+# Extract only Heading at full native 100 Hz sensor rate (minimal Qinsy TXT only)
+dataplotter-cli kmall-extract ./0189_20260905_005941.kmall \
+  --out ./hdg_native --no-svp --no-position --native-rate --minimal-csv
+
+# Direct SVP Report from a .kmall file
+dataplotter-cli svp-report ./0189_20260905_005941.kmall --project-file ./Arctic_ISPRA.toml
+
+# Direct DGNSS Verification using the Secondary (Passive) KMALL position sensor
+dataplotter-cli dgnss-verify ./0189_20260905_005941.kmall ./ref_ppp.pos \
+  --project-file ./Arctic_ISPRA.toml \
+  --observed-ts UTC --reference-ts GPS \
+  --kmall-sensor "Secondary (Passive)"
+
+# Direct Heading Verification using the Primary (Active) KMALL heading sensor
+dataplotter-cli heading-verify ./prim.pos ./sec.pos ./0189_20260905_005941.kmall \
+  --project-file ./Arctic_ISPRA.toml \
+  --baseline "Trimble-Across" \
+  --observed-ts UTC --reference-ts GPS \
+  --kmall-sensor "Primary (Active)"
+```
+
+---
+
+## 6. Verification & Tests
+
+Test coverage lives in [`tests/test_kmall.py`](../tests/test_kmall.py):
+- **Synthetic binary KMALL fixture (CI-safe on Linux & Windows):** Packs valid `#IIP`, `#MRZ`, duplicate `#SVP`, 5 Hz sub-second `#SPO` (Primary + Secondary + `200.0°` sentinel), and 10 Hz north-wrapping `#SKM` packets to verify deduplication, Primary/Secondary detection, circular heading interpolation, KMALL Extractor CLI/GUI, and direct ingestion across SVP Report, SVP Comparison, DGNSS Verification, and Heading Verification.
+- **Real EM2040 `.kmall` validation:** Verifies real Kongsberg EM2040 Rev J `#IIP`, 199-point `S01` `#SVP`, dual `#SPO`, and dual 100 Hz `#SKM` extraction when local sample data is present.

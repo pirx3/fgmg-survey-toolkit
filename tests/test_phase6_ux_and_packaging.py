@@ -8,6 +8,7 @@ import shlex
 from datetime import datetime
 from pathlib import Path
 
+from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
 from dataplotter_qt.core.project import BaselineSpec, ProjectConfig
@@ -155,7 +156,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
             "start_date": "2025-07-01",
             "end_date": "2025-07-31",
             "save_pdf": True,
-            "save_png": False,
+            "save_png": True,
             "save_csv": True,
             "save_html": True,
             "offline_html": True,
@@ -165,7 +166,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
     tokens = shlex.split(cmd_wx)
     assert tokens[0:2] == ["dataplotter-cli", "weather-plots"]
     assert "--segment" in tokens and "Leg 1" in tokens
-    assert "--no-png" in tokens
+    assert "--png" in tokens
 
 
 def test_cli_builder_without_project_includes_metadata() -> None:
@@ -228,7 +229,21 @@ def test_main_window_recent_projects_and_cli_copy(tmp_path: Path) -> None:
     )
     cfg.save(proj_file)
 
-    win = MainWindow()
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    win = MainWindow(settings=settings)
+    # On initial fresh startup, Export PNG must be unchecked across all 6 tools
+    for tool_id in (
+        "svp_report",
+        "svp_comparison",
+        "dgnss_verification",
+        "heading_verification",
+        "system_comparison",
+        "weather_plots",
+    ):
+        win._select_tool(tool_id)
+        assert win.current_form.get_values()["save_png"] is False
+    win._select_tool("svp_report")
+
     win.set_active_project(cfg, remember=True)
 
     recent = win._get_recent_projects()

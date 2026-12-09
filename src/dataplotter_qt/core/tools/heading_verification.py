@@ -82,6 +82,8 @@ class HeadingVerificationConfig:
     yaxis_autoscale_delta: bool = False
     yaxis_min_delta: float = -0.5
     yaxis_max_delta: float = 0.5
+    kmall_heading_sensor: str = "Primary (Active)"
+    kmall_resample_1hz: bool = True
     save_png: bool = False
     save_csv: bool = True
     save_html: bool = True
@@ -578,6 +580,8 @@ def run_heading_verification(
     df_hdg = read_heading_file(
         config.observed_heading_path,
         role="Observed",
+        kmall_sensor=config.kmall_heading_sensor,
+        kmall_resample_1hz=config.kmall_resample_1hz,
         log=log,
     )
     if progress:

@@ -74,6 +74,8 @@ class DgnssVerificationConfig:
     start_time: str | datetime | None = None
     end_time: str | datetime | None = None
     remove_outliers: bool = False
+    kmall_position_sensor: str = "Primary (Active)"
+    kmall_resample_1hz: bool = True
     save_png: bool = False
     save_csv: bool = True
     save_html: bool = True
@@ -238,13 +240,12 @@ def make_dgnss_figure(
     fig, (ax_pos, ax_delta) = plt.subplots(
         2, 1, figsize=A4_INCHES, constrained_layout=False
     )
-    right_margin = 0.80 if config.include_histogram else 0.90
     fig.subplots_adjust(
         left=0.15,
-        right=right_margin,
+        right=0.90,
         top=0.80,
         bottom=0.15,
-        hspace=0.68 if config.include_histogram else 0.60,
+        hspace=0.60,
     )
     fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
 
@@ -257,7 +258,7 @@ def make_dgnss_figure(
     ax_pos.set_title(title_left, loc="left", fontsize=8, y=1.12, pad=0)
     ax_pos.set_title(title_right, loc="right", fontsize=8, y=1.12, pad=0)
 
-    # Top subplot: Absolute Positions
+    # Top subplot: Absolute Positions (exact legacy QAlg_dgnss_verification.py layout)
     ax_pos.scatter(
         merged_df["UTM_EASTING_Observed"],
         merged_df["UTM_NORTHING_Observed"],
@@ -279,9 +280,9 @@ def make_dgnss_figure(
     ax_pos.legend(fontsize=7, loc="upper left")
     ax_pos.xaxis.set_major_formatter(FormatStrFormatter("%.2f"))
     ax_pos.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
-    ax_pos.set_aspect("equal", adjustable="box")
+    ax_pos.axis("equal")
     ax_pos.set_title(
-        f"Easting and Northing: {config.observed_name} vs. {config.reference_name}",
+        f"Easting and Northing {config.observed_name} vs. {config.reference_name}",
         fontsize=8,
         pad=10,
     )
@@ -323,79 +324,100 @@ def make_dgnss_figure(
         loc="bottom",
         colColours=["#6788b1"] * 5,
         cellLoc="center",
-        colWidths=[0.35, 0.16, 0.16, 0.16, 0.17],
+        rowLoc="right",
+        colWidths=[0.35, 0.15, 0.15, 0.15, 0.15],
         bbox=(0.0, -0.41, 1.0, 0.27),
     )
     table_pos.auto_set_font_size(False)
     table_pos.set_fontsize(7)
 
     # Bottom subplot: Delta Easting vs Delta Northing
+    if config.include_histogram:
+        ax_delta.set_position((0.15, 0.15, 0.62, 0.20))
+
     de_arr = merged_df["Delta Easting"].to_numpy(dtype=float)
     dn_arr = merged_df["Delta Northing"].to_numpy(dtype=float)
-    ax_delta.scatter(de_arr, dn_arr, color=COLOR_SV, alpha=0.8, s=3, label="dE, dN")
-    ax_delta.axhline(0.0, color=GRID_COLOR, linestyle="dotted", linewidth=0.8)
-    ax_delta.axvline(0.0, color=GRID_COLOR, linestyle="dotted", linewidth=0.8)
-    ax_delta.set_xlabel("Delta Easting (m)", fontsize=7)
-    ax_delta.set_ylabel("Delta Northing (m)", fontsize=7)
-    ax_delta.legend(fontsize=7, loc="upper left")
+    ax_delta.scatter(
+        de_arr,
+        dn_arr,
+        color=COLOR_SV,
+        linewidth=2.0,
+        linestyle="solid",
+        alpha=0.8,
+        s=3,
+        label="dE, dN",
+    )
+    ax_delta.set_xlabel("delta Easting (m)", fontsize=7)
+    ax_delta.set_ylabel("delta Northing (m)", fontsize=7)
+    ax_delta.legend(["dE, dN"], fontsize=7, loc="upper left")
     ax_delta.xaxis.set_major_formatter(FormatStrFormatter("%.2f"))
     ax_delta.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
-    ax_delta.set_aspect("equal", adjustable="box")
+    ax_delta.axis("equal")
     ax_delta.margins(config.plot_margin)
 
     if config.include_histogram:
-        ax_histx = ax_delta.inset_axes((0.0, 1.04, 1.0, 0.22), sharex=ax_delta)
-        ax_histy = ax_delta.inset_axes((1.04, 0.0, 0.22, 1.0), sharey=ax_delta)
+        fig.canvas.draw()
+        dx_lim = ax_delta.get_xlim()
+        dy_lim = ax_delta.get_ylim()
+        ax_histx = ax_delta.inset_axes((0.0, 1.05, 1.0, 0.25))
+        ax_histy = ax_delta.inset_axes((1.03, 0.0, 0.18, 1.0))
         _draw_marginal_histograms(de_arr, dn_arr, ax_histx, ax_histy)
+        ax_histx.set_xlim(dx_lim)
+        ax_histy.set_ylim(dy_lim)
         ax_histx.set_title(
-            f"Delta Easting & Northing: {config.observed_name} vs. {config.reference_name}",
+            f"Delta Easting and Delta Northing {config.observed_name} vs. {config.reference_name}",
             fontsize=8,
             pad=6,
         )
     else:
         ax_delta.set_title(
-            f"Delta Easting & Northing: {config.observed_name} vs. {config.reference_name}",
+            f"Delta Easting and Delta Northing {config.observed_name} vs. {config.reference_name}",
             fontsize=8,
             pad=10,
         )
 
-    # Table below Delta subplot
+    # Table below Delta subplot (exact legacy 5-column layout)
     delta_cols = (
         "Description",
         "Mean dE\n(m)",
         "Mean dN\n(m)",
         "SD (±2σ 95%)\ndE (m)",
         "SD (±2σ 95%)\ndN (m)",
-        "2DRMS\n(m)",
     )
     delta_row = [
-        f"{config.observed_name} vs\n{config.reference_name}",
-        f"{stats.delta_mean_e:.3f}",
-        f"{stats.delta_mean_n:.3f}",
-        f"{stats.delta_sd2_e:.3f}",
-        f"{stats.delta_sd2_n:.3f}",
-        f"{stats.drms2_2d:.3f}",
+        f"{config.observed_name} vs \n{config.reference_name}",
+        f"{stats.delta_mean_e:.2f}",
+        f"{stats.delta_mean_n:.2f}",
+        f"{stats.delta_sd2_e:.2f}",
+        f"{stats.delta_sd2_n:.2f}",
     ]
+    delta_table_bbox = (
+        (0.0, -0.43, 0.75 / 0.62, 0.24)
+        if config.include_histogram
+        else (0.0, -0.34, 1.0, 0.19)
+    )
     table_delta = ax_delta.table(
         cellText=[delta_row],
         colLabels=delta_cols,
         loc="bottom",
-        colColours=["#6788b1"] * 6,
+        colColours=["#6788b1"] * 5,
         cellLoc="center",
-        colWidths=[0.32, 0.13, 0.13, 0.14, 0.14, 0.14],
-        bbox=(0.0, -0.35, 1.0, 0.20),
+        rowLoc="right",
+        colWidths=[0.35, 0.15, 0.15, 0.15, 0.15],
+        bbox=delta_table_bbox,
     )
     table_delta.auto_set_font_size(False)
     table_delta.set_fontsize(7)
 
+    footer_xy = (0.75 / 0.62, -0.60) if config.include_histogram else (1.0, -0.50)
     ax_delta.annotate(
         f"Observed GNSS file: {config.observed_path.name}\n"
         f"Reference GNSS file: {config.reference_path.name}",
-        xy=(1.0, -0.49),
+        xy=footer_xy,
         xycoords="axes fraction",
         ha="right",
         va="center",
-        fontsize=6,
+        fontsize=7,
     )
 
     add_optional_logos(
@@ -590,12 +612,24 @@ def run_dgnss_verification(
     out_dir = Path(config.output_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    df_obs = read_gnss_position_file(config.observed_path, role="Observed", log=log)
+    df_obs = read_gnss_position_file(
+        config.observed_path,
+        role="Observed",
+        kmall_sensor=config.kmall_position_sensor,
+        kmall_resample_1hz=config.kmall_resample_1hz,
+        log=log,
+    )
     if progress:
         progress(20)
 
     _check_cancelled(cancel_event)
-    df_ref = read_gnss_position_file(config.reference_path, role="Reference", log=log)
+    df_ref = read_gnss_position_file(
+        config.reference_path,
+        role="Reference",
+        kmall_sensor=config.kmall_position_sensor,
+        kmall_resample_1hz=config.kmall_resample_1hz,
+        log=log,
+    )
     if progress:
         progress(40)
 

@@ -13,6 +13,7 @@ QGIS-independent native desktop GUI (**PySide6-Essentials**) and batch CLI (**Ty
 - **Heading Verification** (`heading-verify`) — dual-antenna GNSS PPP True Heading vs Observed Gyro/Heading with `pyproj` meridian convergence, circular stats, and automatic baseline heading adjustment lookup from TOML projects (`--baseline`).
 - **System Comparison** (`system-compare`) — compares any two delimited ASCII/CSV time-series files (auto-detected delimiter, configurable header/data rows & column indices, offsets, UTC/GPS alignment, outlier filter, A4 PDF/PNG, CSV, and WebGL HTML).
 - **Weather Plots** (`weather-plots`) — BOL-Weather `.xlsx` (`openpyxl`) wind roses, corrected 16-sector Wind Force Shares, Sea State (Douglas), Air Temperature/Pressure, and Wind Speed (kn) exported as combined PDF, PNGs, CSV, and interactive HTML dashboard.
+- **Kongsberg KMALL Reader & Extractor** (`kmall-extract`) — fast seek-based binary `.kmall` parser extracting `#SVP` (`.asvp`/CTD), Primary/Secondary `#SPO` Position (Qinsy-ready UTM + Lat/Lon CSV), and Primary/Secondary `#SKM` Heading/Attitude (1 Hz interpolated or native rate), plus direct `.kmall` input in SVP Report, SVP Comparison, DGNSS Verification, and Heading Verification. See [docs/KMALL.md](docs/KMALL.md).
 
 ## Quick Start
 
@@ -53,3 +54,5 @@ uv sync --group packaging
 uv run python packaging/build_portable.py
 ```
 This creates `dist/DataPlotter/` (containing both `DataPlotter.exe` and `dataplotter-cli.exe` sharing one `_internal/` folder, plus `open_cli_shell.bat` and `README_PORTABLE.txt`) and packages it into `dist/DataPlotter-v0.1.0-win64.zip`. A GitHub Actions workflow (`.github/workflows/ci-and-release.yml`) also builds and uploads the portable Windows `.zip` automatically on push/tag/manual dispatch.
+
+For full end-user installation, GitHub Actions artifact downloads, and release instructions, see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).

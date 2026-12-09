@@ -14,6 +14,10 @@ from dataplotter_qt.core.models import (
     ProgressCallback,
     SvpReportConfig,
 )
+from dataplotter_qt.core.readers.kmall import (
+    KMALL_HEADING_SENSOR_CHOICES,
+    KMALL_POSITION_SENSOR_CHOICES,
+)
 from dataplotter_qt.core.tools.dgnss_verification import (
     DgnssVerificationConfig,
     run_dgnss_verification,
@@ -21,6 +25,10 @@ from dataplotter_qt.core.tools.dgnss_verification import (
 from dataplotter_qt.core.tools.heading_verification import (
     HeadingVerificationConfig,
     run_heading_verification,
+)
+from dataplotter_qt.core.tools.kmall_extractor import (
+    KmallExtractorConfig,
+    run_kmall_extractor,
 )
 from dataplotter_qt.core.tools.svp_comparison import (
     SvpComparisonConfig,
@@ -180,18 +188,18 @@ SVP_REPORT_TOOL = ToolSpec(
     category="Sound Velocity",
     description=(
         "Generate A4 PDF reports, CSV summary statistics, optional PNGs, and "
-        "interactive Plotly HTML plots from a single SVP file (.unb, .asvp, .s01, .m1) "
+        "interactive Plotly HTML plots from a single SVP/KMALL file (.unb, .asvp, .s01, .m1, .kmall) "
         "or a batch folder."
     ),
     params=(
         ParamSpec(
             name="input_path",
-            label="Input SVP File or Folder",
+            label="Input SVP / KMALL File or Folder",
             kind="path_file_or_dir",
             required=True,
-            file_filter="SVP Files (*.unb *.asvp *.s01 *.m1);;All Files (*)",
-            placeholder="Select a single .unb/.asvp/.s01/.m1 file or a folder of casts...",
-            help_text="Accepts a single cast file or a folder searched recursively.",
+            file_filter="SVP / KMALL Files (*.unb *.asvp *.s01 *.m1 *.kmall);;All Files (*)",
+            placeholder="Select a single .unb/.asvp/.s01/.m1/.kmall file or a folder of casts...",
+            help_text="Accepts a single cast/.kmall file or a folder searched recursively.",
         ),
         ParamSpec(
             name="output_folder",
@@ -206,20 +214,26 @@ SVP_REPORT_TOOL = ToolSpec(
             kind="enum",
             default=VESSEL_LIST[0],
             choices=VESSEL_LIST,
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="project_name",
             label="Project Name",
             kind="str",
             default="",
+            advanced=True,
             placeholder="e.g. F279342 NESIC-TA6-CRS",
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="client_name",
             label="Client Name",
             kind="str",
             default="",
+            advanced=True,
             placeholder="e.g. ASN",
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="save_html",
@@ -236,10 +250,10 @@ SVP_REPORT_TOOL = ToolSpec(
         ),
         ParamSpec(
             name="individual_pdfs",
-            label="Individual PDFs per Cast",
+            label="Also Export Individual PDF/HTML per Cast",
             kind="bool",
             default=False,
-            help_text="Unchecked creates one combined multi-page PDF.",
+            help_text="Always creates the combined report; when checked, also exports one PDF/HTML per cast.",
         ),
         ParamSpec(
             name="save_png",
@@ -375,16 +389,16 @@ SVP_COMPARISON_TOOL = ToolSpec(
             label="Primary SVP File",
             kind="file",
             required=True,
-            file_filter="SVP Files (*.unb *.asvp *.s01 *.m1);;All Files (*)",
-            placeholder="Select Primary/Reference cast (.unb, .asvp, .s01, .m1)...",
+            file_filter="SVP / KMALL Files (*.unb *.asvp *.s01 *.m1 *.kmall);;All Files (*)",
+            placeholder="Select Primary/Reference cast (.unb, .asvp, .s01, .m1, .kmall)...",
         ),
         ParamSpec(
             name="secondary_path",
             label="Secondary SVP File",
             kind="file",
             required=True,
-            file_filter="SVP Files (*.unb *.asvp *.s01 *.m1);;All Files (*)",
-            placeholder="Select Secondary/Observed cast (.unb, .asvp, .s01, .m1)...",
+            file_filter="SVP / KMALL Files (*.unb *.asvp *.s01 *.m1 *.kmall);;All Files (*)",
+            placeholder="Select Secondary/Observed cast (.unb, .asvp, .s01, .m1, .kmall)...",
         ),
         ParamSpec(
             name="output_folder",
@@ -399,20 +413,26 @@ SVP_COMPARISON_TOOL = ToolSpec(
             kind="enum",
             default=VESSEL_LIST[0],
             choices=VESSEL_LIST,
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="project_name",
             label="Project Name",
             kind="str",
             default="",
+            advanced=True,
             placeholder="e.g. National Seagrass Mapping",
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="client_name",
             label="Client Name",
             kind="str",
             default="",
+            advanced=True,
             placeholder="e.g. ISPRA",
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="plot_residuals",
@@ -542,6 +562,10 @@ def _run_dgnss_verification_tool(
         start_time=values.get("start_time"),
         end_time=values.get("end_time"),
         remove_outliers=bool(values.get("remove_outliers", False)),
+        kmall_position_sensor=str(
+            values.get("kmall_position_sensor") or KMALL_POSITION_SENSOR_CHOICES[0]
+        ),
+        kmall_resample_1hz=bool(values.get("kmall_resample_1hz", True)),
         save_png=bool(values.get("save_png", False)),
         save_csv=bool(values.get("save_csv", True)),
         save_html=bool(values.get("save_html", True)),
@@ -572,7 +596,7 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
     name="DGNSS Verification",
     category="Positioning QC",
     description=(
-        "Verify observed GNSS positions against PPP/reference positions (.pos, "
+        "Verify observed GNSS positions against PPP/reference positions (.pos, .kmall, "
         "Inertial Explorer, POS MV, or Qinsy TXT). Supports static/dynamic modes, "
         "optional marginal histograms, A4 PDF, PNG, CSV, and interactive WebGL HTML."
     ),
@@ -590,8 +614,8 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             label="Observed GNSS File",
             kind="file",
             required=True,
-            file_filter="GNSS Files (*.txt *.pos *.csv);;All Files (*)",
-            placeholder="Select Observed GNSS file (.txt, .pos)...",
+            file_filter="GNSS / KMALL Files (*.txt *.pos *.csv *.kmall);;All Files (*)",
+            placeholder="Select Observed GNSS file (.txt, .pos, .kmall)...",
         ),
         ParamSpec(
             name="observed_time_system",
@@ -612,8 +636,8 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             label="Reference GNSS File",
             kind="file",
             required=True,
-            file_filter="GNSS Files (*.pos *.txt *.csv);;All Files (*)",
-            placeholder="Select Reference PPP file (.pos, Inertial Explorer .txt)...",
+            file_filter="GNSS / KMALL Files (*.pos *.txt *.csv *.kmall);;All Files (*)",
+            placeholder="Select Reference PPP file (.pos, IE .txt, .kmall)...",
         ),
         ParamSpec(
             name="reference_time_system",
@@ -635,25 +659,33 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             kind="enum",
             default=VESSEL_LIST[0],
             choices=VESSEL_LIST,
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="location",
             label="Location",
             kind="str",
             default="",
+            advanced=True,
             placeholder="e.g. Trapani",
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="project_name",
             label="Project Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="client_name",
             label="Client Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="include_histogram",
@@ -751,6 +783,23 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             advanced=True,
         ),
         ParamSpec(
+            name="kmall_position_sensor",
+            label="KMALL Position Sensor",
+            kind="enum",
+            default=KMALL_POSITION_SENSOR_CHOICES[0],
+            choices=KMALL_POSITION_SENSOR_CHOICES,
+            advanced=True,
+            help_text="Used when a .kmall file is selected as input (Primary Active vs Secondary Passive).",
+        ),
+        ParamSpec(
+            name="kmall_resample_1hz",
+            label="Resample KMALL to 1 Hz",
+            kind="bool",
+            default=True,
+            advanced=True,
+            help_text="Interpolate KMALL #SPO timestamps to whole seconds for 1 Hz PPP alignment.",
+        ),
+        ParamSpec(
             name="offline_html",
             label="Offline Self-Contained HTML",
             kind="bool",
@@ -827,6 +876,10 @@ def _run_heading_verification_tool(
         yaxis_autoscale_delta=bool(values.get("yaxis_autoscale_delta", False)),
         yaxis_min_delta=float(values.get("yaxis_min_delta", -0.5)),
         yaxis_max_delta=float(values.get("yaxis_max_delta", 0.5)),
+        kmall_heading_sensor=str(
+            values.get("kmall_heading_sensor") or KMALL_HEADING_SENSOR_CHOICES[0]
+        ),
+        kmall_resample_1hz=bool(values.get("kmall_resample_1hz", True)),
         save_png=bool(values.get("save_png", False)),
         save_csv=bool(values.get("save_csv", True)),
         save_html=bool(values.get("save_html", True)),
@@ -919,8 +972,8 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             label="Observed Heading File",
             kind="file",
             required=True,
-            file_filter="Heading Files (*.txt *.csv);;All Files (*)",
-            placeholder="Select Observed Heading file (Qinsy .txt or POS MV .txt)...",
+            file_filter="Heading / KMALL Files (*.txt *.csv *.kmall);;All Files (*)",
+            placeholder="Select Observed Heading file (Qinsy .txt, POS MV .txt, or .kmall)...",
         ),
         ParamSpec(
             name="observed_hdg_time_system",
@@ -942,25 +995,33 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             kind="enum",
             default=VESSEL_LIST[0],
             choices=VESSEL_LIST,
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="location",
             label="Location",
             kind="str",
             default="",
+            advanced=True,
             placeholder="e.g. Trapani",
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="project_name",
             label="Project Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="client_name",
             label="Client Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="dynamic",
@@ -1089,6 +1150,23 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             kind="str",
             default="Heading Verification Report",
             advanced=True,
+        ),
+        ParamSpec(
+            name="kmall_heading_sensor",
+            label="KMALL Heading Sensor",
+            kind="enum",
+            default=KMALL_HEADING_SENSOR_CHOICES[0],
+            choices=KMALL_HEADING_SENSOR_CHOICES,
+            advanced=True,
+            help_text="Used when a .kmall file is selected as Observed Heading (Primary Active vs Secondary Passive).",
+        ),
+        ParamSpec(
+            name="kmall_resample_1hz",
+            label="Resample KMALL to 1 Hz",
+            kind="bool",
+            default=True,
+            advanced=True,
+            help_text="Circularly interpolate 100 Hz KMALL #SKM heading to whole seconds for 1 Hz PPP alignment.",
         ),
         ParamSpec(
             name="offline_html",
@@ -1280,24 +1358,32 @@ SYSTEM_COMPARISON_TOOL = ToolSpec(
             kind="enum",
             default=VESSEL_LIST[0],
             choices=VESSEL_LIST,
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="location",
             label="Location",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="project_name",
             label="Project Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="client_name",
             label="Client Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="save_html",
@@ -1548,7 +1634,7 @@ def _run_weather_plots_tool(
         units=str(values.get("units") or "Bft"),
         palette=str(values.get("palette") or "inferno"),
         save_pdf=bool(values.get("save_pdf", True)),
-        save_png=bool(values.get("save_png", True)),
+        save_png=bool(values.get("save_png", False)),
         save_csv=bool(values.get("save_csv", True)),
         save_html=bool(values.get("save_html", True)),
         offline_html=bool(values.get("offline_html", True)),
@@ -1627,18 +1713,24 @@ WEATHER_PLOTS_TOOL = ToolSpec(
             kind="enum",
             default=VESSEL_LIST[0],
             choices=VESSEL_LIST,
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="project_name",
             label="Project Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="client_name",
             label="Client Name",
             kind="str",
             default="",
+            advanced=True,
+            help_text="Inherited from Project Settings (override here if needed).",
         ),
         ParamSpec(
             name="save_pdf",
@@ -1648,9 +1740,9 @@ WEATHER_PLOTS_TOOL = ToolSpec(
         ),
         ParamSpec(
             name="save_png",
-            label="Individual High-DPI PNGs",
+            label="Export High-DPI PNGs",
             kind="bool",
-            default=True,
+            default=False,
         ),
         ParamSpec(
             name="save_html",
@@ -1716,6 +1808,123 @@ WEATHER_PLOTS_TOOL = ToolSpec(
     ),
 )
 
+
+def _run_kmall_extractor_tool(
+    values: dict[str, Any],
+    log: LogCallback,
+    progress: ProgressCallback,
+    cancel_event: threading.Event,
+) -> ToolRunOutput:
+    input_path = _opt_path(values.get("input_path"))
+    output_folder = _opt_path(values.get("output_folder"))
+    if input_path is None:
+        raise ValueError(
+            "Please select a .kmall file or folder containing .kmall files."
+        )
+    if output_folder is None:
+        raise ValueError("Please select an output folder.")
+
+    config = KmallExtractorConfig(
+        input_path=input_path,
+        output_folder=output_folder,
+        extract_svp=bool(values.get("extract_svp", True)),
+        extract_position=bool(values.get("extract_position", True)),
+        extract_heading=bool(values.get("extract_heading", True)),
+        extract_motion=bool(values.get("extract_motion", True)),
+        resample_1hz=bool(values.get("resample_1hz", True)),
+        export_full_metadata=bool(values.get("export_full_metadata", True)),
+    )
+    result = run_kmall_extractor(
+        config,
+        log=log,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
+    return ToolRunOutput(
+        output_folder=result.output_folder,
+        summary=(
+            f"Scanned {result.files_scanned} KMALL file(s) → "
+            f"{len(result.svp_files)} SVP, {len(result.position_files)} position, "
+            f"{len(result.heading_files)} heading, {len(result.motion_files)} motion file(s)."
+        ),
+        primary_csv=result.summary_file,
+    )
+
+
+KMALL_EXTRACTOR_TOOL = ToolSpec(
+    tool_id="kmall_extractor",
+    name="KMALL Extractor",
+    category="Data Extraction",
+    description=(
+        "Extract Sound Velocity Profiles (.asvp), Primary/Secondary Position (Qinsy-ready UTM "
+        "and Lat/Lon CSV), Primary/Secondary Heading (Qinsy-ready CSV), and Motion "
+        "(Timestamp, Roll, Pitch, Heave) from a single Kongsberg .kmall file or batch folder."
+    ),
+    params=(
+        ParamSpec(
+            name="input_path",
+            label="Input KMALL File or Folder",
+            kind="path_file_or_dir",
+            required=True,
+            file_filter="Kongsberg KMALL Files (*.kmall);;All Files (*)",
+            placeholder="Select a single .kmall file or a folder of .kmall files...",
+            help_text="Accepts a single .kmall file or a folder searched recursively and merged in chronological order.",
+        ),
+        ParamSpec(
+            name="output_folder",
+            label="Output Folder",
+            kind="folder",
+            required=True,
+            placeholder="Select folder for extracted ASCII (.asvp, .txt, .csv) outputs...",
+        ),
+        ParamSpec(
+            name="extract_svp",
+            label="Extract SVP Profiles (.asvp)",
+            kind="bool",
+            default=True,
+            help_text="Extracts unique #SVP casts to Kongsberg .asvp (plus CTD CSV when Temp/Salinity are present).",
+        ),
+        ParamSpec(
+            name="extract_position",
+            label="Extract Primary & Secondary Position",
+            kind="bool",
+            default=True,
+            help_text="Extracts #SPO sensors to Qinsy-ready UTM .txt (auto-projected via pyproj) and full Lat/Lon CSV.",
+        ),
+        ParamSpec(
+            name="extract_heading",
+            label="Extract Primary & Secondary Heading",
+            kind="bool",
+            default=True,
+            help_text="Extracts #SKM sensors to Qinsy-ready 2-column Heading .txt and full Attitude CSV.",
+        ),
+        ParamSpec(
+            name="extract_motion",
+            label="Extract Primary & Secondary Motion (Roll/Pitch/Heave)",
+            kind="bool",
+            default=True,
+            help_text="Extracts #SKM sensors to ASCII .txt (Datetime, Roll, Pitch, Heave) for motion QC / System Comparison.",
+        ),
+        ParamSpec(
+            name="resample_1hz",
+            label="Resample Position, Heading & Motion to 1 Hz",
+            kind="bool",
+            default=True,
+            help_text="Interpolates sub-second #SPO and 100 Hz #SKM timestamps to whole UTC seconds for 1 Hz PPP matching.",
+        ),
+        ParamSpec(
+            name="export_full_metadata",
+            label="Also Export Full Metadata CSVs",
+            kind="bool",
+            default=True,
+            advanced=True,
+            help_text="Also writes Lat/Lon/Height/SOG/COG CSV, Roll/Pitch/Heave CSV, and SVP CTD CSV.",
+        ),
+    ),
+    runner=_run_kmall_extractor_tool,
+    project_exclude=frozenset({"input_path", "output_folder"}),
+)
+
 REGISTERED_TOOLS: tuple[ToolSpec, ...] = (
     SVP_REPORT_TOOL,
     SVP_COMPARISON_TOOL,
@@ -1723,4 +1932,5 @@ REGISTERED_TOOLS: tuple[ToolSpec, ...] = (
     HEADING_VERIFICATION_TOOL,
     SYSTEM_COMPARISON_TOOL,
     WEATHER_PLOTS_TOOL,
+    KMALL_EXTRACTOR_TOOL,
 )

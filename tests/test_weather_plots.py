@@ -159,6 +159,7 @@ def test_run_weather_plots_and_cli_with_project(tmp_path: Path) -> None:
             output_folder=out_dir,
             recording_interval_hours=6.0,
             vessel="Arctic",
+            save_png=True,
             offline_html=False,
         )
     )
@@ -218,4 +219,5 @@ def test_gui_switches_to_weather_plots(qapp: QApplication, tmp_path: Path) -> No
     assert vals["project_name"] == "Metocean Ops"
     assert vals["sheet_name"] == "BOL-Weather"
     assert vals["recording_interval_hours"] == pytest.approx(6.0)
+    assert vals["save_png"] is False
     window.close()

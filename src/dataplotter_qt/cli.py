@@ -18,6 +18,10 @@ from dataplotter_qt.core.tools.heading_verification import (
     HeadingVerificationConfig,
     run_heading_verification,
 )
+from dataplotter_qt.core.tools.kmall_extractor import (
+    KmallExtractorConfig,
+    run_kmall_extractor,
+)
 from dataplotter_qt.core.tools.svp_comparison import (
     SvpComparisonConfig,
     run_svp_comparison,
@@ -126,7 +130,7 @@ def svp_report_cmd(
         bool | None,
         typer.Option(
             "--individual-pdfs/--combined-pdf",
-            help="Write one PDF/HTML per cast instead of a single combined multi-page report.",
+            help="Also write one individual PDF/HTML per cast alongside the combined report.",
         ),
     ] = None,
     png: Annotated[
@@ -515,6 +519,20 @@ def dgnss_verify_cmd(
         float | None,
         typer.Option("--plot-margin", help="Axis margin fraction (default 0.1)."),
     ] = None,
+    kmall_sensor: Annotated[
+        str | None,
+        typer.Option(
+            "--kmall-sensor",
+            help="KMALL position sensor when input is .kmall (e.g. 'Primary (Active)', 'Secondary (Passive)', '0', '1').",
+        ),
+    ] = None,
+    kmall_1hz: Annotated[
+        bool | None,
+        typer.Option(
+            "--kmall-1hz/--kmall-native-rate",
+            help="Resample KMALL #SPO timestamps to whole-second 1 Hz (default True).",
+        ),
+    ] = None,
     png: Annotated[
         bool | None,
         typer.Option("--png/--no-png", help="Also export high-DPI PNG image."),
@@ -576,6 +594,10 @@ def dgnss_verify_cmd(
         start_time=start_time,
         end_time=end_time,
         remove_outliers=bool(_pick(remove_outliers, "remove_outliers", False)),
+        kmall_position_sensor=str(
+            _pick(kmall_sensor, "kmall_position_sensor", "Primary (Active)")
+        ),
+        kmall_resample_1hz=bool(_pick(kmall_1hz, "kmall_resample_1hz", True)),
         save_png=bool(_pick(png, "save_png", False)),
         save_csv=bool(_pick(csv, "save_csv", True)),
         save_html=bool(_pick(html, "save_html", True)),
@@ -730,6 +752,20 @@ def heading_verify_cmd(
         str | None,
         typer.Option("--end", help="Optional inclusive end timestamp (ISO 8601)."),
     ] = None,
+    kmall_sensor: Annotated[
+        str | None,
+        typer.Option(
+            "--kmall-sensor",
+            help="KMALL heading sensor when observed input is .kmall (e.g. 'Primary (Active)', 'Secondary (Passive)', '0', '1').",
+        ),
+    ] = None,
+    kmall_1hz: Annotated[
+        bool | None,
+        typer.Option(
+            "--kmall-1hz/--kmall-native-rate",
+            help="Resample KMALL #SKM heading to whole-second 1 Hz (default True).",
+        ),
+    ] = None,
     png: Annotated[
         bool | None,
         typer.Option("--png/--no-png", help="Also export high-DPI PNG image."),
@@ -820,6 +856,10 @@ def heading_verify_cmd(
         start_time=start_time,
         end_time=end_time,
         remove_outliers=bool(_pick(remove_outliers, "remove_outliers", False)),
+        kmall_heading_sensor=str(
+            _pick(kmall_sensor, "kmall_heading_sensor", "Primary (Active)")
+        ),
+        kmall_resample_1hz=bool(_pick(kmall_1hz, "kmall_resample_1hz", True)),
         save_png=bool(_pick(png, "save_png", False)),
         save_csv=bool(_pick(csv, "save_csv", True)),
         save_html=bool(_pick(html, "save_html", True)),
@@ -1156,7 +1196,7 @@ def weather_plots_cmd(
         client_name=str(_pick(client, "client_name", "")),
         palette=str(_pick(palette, "palette", "inferno")),
         save_pdf=bool(_pick(pdf, "save_pdf", True)),
-        save_png=bool(_pick(png, "save_png", True)),
+        save_png=bool(_pick(png, "save_png", False)),
         save_csv=bool(_pick(csv, "save_csv", True)),
         save_html=bool(_pick(html, "save_html", True)),
         offline_html=bool(_pick(offline_html, "offline_html", True)),
@@ -1180,6 +1220,96 @@ def weather_plots_cmd(
         typer.echo(f"  CSV:  {result.csv_file}")
     if result.png_files:
         typer.echo(f"  PNGs ({len(result.png_files)}): {result.png_files[0]}")
+
+
+@app.command("kmall-extract")
+def kmall_extract_cmd(
+    input_path: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            resolve_path=True,
+            help="Single Kongsberg .kmall file or folder containing .kmall files.",
+        ),
+    ],
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out",
+            "-o",
+            help="Output folder (defaults to <input>/kmall_extracted).",
+        ),
+    ] = None,
+    svp: Annotated[
+        bool,
+        typer.Option("--svp/--no-svp", help="Extract SVP profiles (.asvp / CTD CSV)."),
+    ] = True,
+    position: Annotated[
+        bool,
+        typer.Option(
+            "--position/--no-position",
+            help="Extract Primary & Secondary Position (UTM .txt / Full CSV).",
+        ),
+    ] = True,
+    heading: Annotated[
+        bool,
+        typer.Option(
+            "--heading/--no-heading",
+            help="Extract Primary & Secondary Heading (.txt / Full CSV).",
+        ),
+    ] = True,
+    motion: Annotated[
+        bool,
+        typer.Option(
+            "--motion/--no-motion",
+            help="Extract Primary & Secondary Motion (Datetime, Roll, Pitch, Heave).",
+        ),
+    ] = True,
+    resample_1hz: Annotated[
+        bool,
+        typer.Option(
+            "--1hz/--native-rate",
+            help="Interpolate Position, Heading & Motion to whole-second 1 Hz UTC (default) or keep native sensor rate.",
+        ),
+    ] = True,
+    full_metadata: Annotated[
+        bool,
+        typer.Option(
+            "--full-csv/--minimal-csv",
+            help="Also write full Lat/Lon/Height, Attitude, and CTD CSV files.",
+        ),
+    ] = True,
+) -> None:
+    """Extract SVP, Position, Heading, and Motion (Roll/Pitch/Heave) from Kongsberg .kmall file(s)."""
+    base_dir = input_path.parent if input_path.is_file() else input_path
+    output_folder = (out or (base_dir / "kmall_extracted")).resolve()
+
+    config = KmallExtractorConfig(
+        input_path=input_path,
+        output_folder=output_folder,
+        extract_svp=svp,
+        extract_position=position,
+        extract_heading=heading,
+        extract_motion=motion,
+        resample_1hz=resample_1hz,
+        export_full_metadata=full_metadata,
+    )
+    try:
+        result = run_kmall_extractor(config, log=_console_log)
+    except Exception as exc:
+        _console_log("error", str(exc))
+        raise typer.Exit(code=1) from exc
+
+    typer.echo("")
+    typer.secho(
+        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    )
+    typer.echo(f"  SVP files:      {len(result.svp_files)}")
+    typer.echo(f"  Position files: {len(result.position_files)}")
+    typer.echo(f"  Heading files:  {len(result.heading_files)}")
+    typer.echo(f"  Motion files:   {len(result.motion_files)}")
+    if result.summary_file:
+        typer.echo(f"  Summary:        {result.summary_file}")
 
 
 @project_app.command("import-setup")

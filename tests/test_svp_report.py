@@ -206,6 +206,46 @@ def test_run_svp_report_batch_and_cancellation(tmp_path: Path) -> None:
     assert result.csv_file is not None and result.csv_file.exists()
     assert len(result.html_files) == 1
 
+    # When individual_pdfs=True, combined PDF and combined HTML MUST still be
+    # created and placed first (index 0) so GUI "Open PDF" / "Open HTML" opens them.
+    out_ind = tmp_path / "out_individual"
+    cfg_ind = SvpReportConfig(
+        input_path=in_dir,
+        output_folder=out_ind,
+        vessel="Arctic",
+        project_name="TestProj",
+        client_name="TestClient",
+        company_logo=REAL_LOGO_PATH if REAL_LOGO_PATH.exists() else None,
+        individual_pdfs=True,
+        save_png=False,
+        save_csv=False,
+        save_html=True,
+        offline_html=False,
+    )
+    res_ind = run_svp_report(cfg_ind)
+    assert res_ind.processed_count == 4
+    assert len(res_ind.pdf_files) == 5  # 1 combined + 4 individual
+    assert res_ind.pdf_files[0].name.endswith("_SVP_Report.pdf")
+    assert len(res_ind.html_files) == 5  # 1 combined + 4 individual
+    assert res_ind.html_files[0].name.endswith("_SVP_Report.html")
+
+    # Verify exact A4 MediaBox (595.28 x 841.89 pt) and 300 DPI embedded logo resolution
+    import re
+
+    pdf_bytes = res_ind.pdf_files[0].read_bytes()
+    mb_match = re.search(
+        rb"/MediaBox \[\s*0\s+0\s+([0-9.]+)\s+([0-9.]+)\s*\]", pdf_bytes
+    )
+    assert mb_match is not None
+    assert abs(float(mb_match.group(1)) - 595.28) < 0.2
+    assert abs(float(mb_match.group(2)) - 841.89) < 0.2
+    if REAL_LOGO_PATH.exists():
+        img_dims = re.findall(
+            rb"/Subtype /Image.*?/Width (\d+).*?/Height (\d+)", pdf_bytes, re.S
+        )
+        assert img_dims
+        assert max(int(w) for w, _ in img_dims) >= 300
+
     # Verify cooperative cancellation cleans up partial PDF
     cancel_dir = tmp_path / "out_cancel"
     cancel_evt = threading.Event()

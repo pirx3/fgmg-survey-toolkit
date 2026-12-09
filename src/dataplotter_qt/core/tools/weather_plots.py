@@ -78,7 +78,7 @@ class WeatherPlotsConfig:
     rose_color: str = "#d62728"
     dpi: int = DPI_DEFAULT
     save_pdf: bool = True
-    save_png: bool = True
+    save_png: bool = False
     save_csv: bool = True
     save_html: bool = True
     offline_html: bool = True

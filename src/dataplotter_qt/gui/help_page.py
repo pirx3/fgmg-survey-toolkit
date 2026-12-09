@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import html
+from pathlib import Path
+
 from PySide6.QtWidgets import (
     QApplication,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTextBrowser,
     QVBoxLayout,
@@ -13,6 +18,47 @@ from PySide6.QtWidgets import (
 )
 
 from dataplotter_qt import __version__
+
+SAMPLE_FOLDER_PATHS: tuple[str, ...] = (
+    "01_GNSS_Raw/TRM-AL_Raw",
+    "01_GNSS_Raw/TRM-AL_Rinex",
+    "01_GNSS_Raw/TRM-AC_Raw",
+    "01_GNSS_Raw/TRM-AC_Rinex",
+    "02_GNSS_PPP/TRM-AL_PPP_NRCAN",
+    "02_GNSS_PPP/TRM-AL_PPP_IE",
+    "02_GNSS_PPP/TRM-AC_PPP_NRCAN",
+    "02_GNSS_PPP/TRM-AC_PPP_IE",
+    "03_Observed_GNSS",
+    "04_Observed_HDG",
+    "05_Logos",
+    "06_Reports",
+    "07_SVP",
+    "08_Weather",
+)
+
+SAMPLE_FOLDER_STRUCTURE = """YYYYMMDD_VESSEL_DGPS_HDG_VERIF/
+├── YYYYMMDD_VESSEL_Project.toml          # DataPlotter Qt project config (shared by GUI & CLI)
+├── YYYYMMDD_VESSEL_DGPS_HDG_VERIF_Setup.txt  # Optional mobilization setup note (importable)
+├── 01_GNSS_Raw/                          # Raw GNSS logs & RINEX exports
+│   ├── TRM-AL_Raw/      TRM-AL_Rinex/
+│   └── TRM-AC_Raw/      TRM-AC_Rinex/
+├── 02_GNSS_PPP/                          # Post-processed PPP reference files
+│   ├── TRM-AL_PPP_NRCAN/                 # NRCAN CSRS-PPP (.pos)
+│   ├── TRM-AL_PPP_IE/                    # Inertial Explorer epochs (.txt)
+│   ├── TRM-AC_PPP_NRCAN/
+│   └── TRM-AC_PPP_IE/
+├── 03_Observed_GNSS/                     # Qinsy / POS MV observed GNSS exports (.txt)
+│   └── UTM33N/
+├── 04_Observed_HDG/                      # Qinsy / POS MV observed gyro/heading exports (.txt)
+├── 05_Logos/                             # Company & client logo images (PNG/JPG)
+│   ├── fugro_logo.png
+│   └── client_logo.png
+├── 06_Reports/                           # Default output folder (PDF, HTML, CSV, PNG)
+│   ├── YYYYMMDD_VESSEL_DGNSS_VERIF_<Obs>_<Ref>/
+│   └── YYYYMMDD_VESSEL_HDG_VERIF_<Obs>_<Baseline>/
+├── 07_SVP/                               # Optional: SVP casts (.unb, .asvp, .s01, .m1)
+└── 08_Weather/                           # Optional: BOL-Weather workbooks (.xlsx)
+"""
 
 SAMPLE_TOML_TEMPLATE = """schema_version = 1
 
@@ -180,28 +226,7 @@ _HELP_HTML = f"""
   Store the DataPlotter <code>.toml</code> project file (and optional legacy <code>*_Setup.txt</code>)
   at the root of your verification/campaign directory alongside the numbered subfolders:
 </p>
-<pre>YYYYMMDD_VESSEL_DGPS_HDG_VERIF/
-├── YYYYMMDD_VESSEL_Project.toml          # DataPlotter Qt project config (shared by GUI &amp; CLI)
-├── YYYYMMDD_VESSEL_DGPS_HDG_VERIF_Setup.txt  # Optional mobilization setup note (importable)
-├── 01_GNSS_Raw/                          # Raw GNSS logs &amp; RINEX exports
-│   ├── TRM-AL_Raw/      TRM-AL_Rinex/
-│   └── TRM-AC_Raw/      TRM-AC_Rinex/
-├── 02_GNSS_PPP/                          # Post-processed PPP reference files
-│   ├── TRM-AL_PPP_NRCAN/                 # NRCAN CSRS-PPP (.pos)
-│   ├── TRM-AL_PPP_IE/                    # Inertial Explorer epochs (.txt)
-│   ├── TRM-AC_PPP_NRCAN/
-│   └── TRM-AC_PPP_IE/
-├── 03_Observed_GNSS/                     # Qinsy / POS MV observed GNSS exports (.txt)
-│   └── UTM33N/
-├── 04_Observed_HDG/                      # Qinsy / POS MV observed gyro/heading exports (.txt)
-├── 05_Logos/                             # Company &amp; client logo images (PNG/JPG)
-│   ├── fugro_logo.png
-│   └── client_logo.png
-├── 06_Reports/                           # Default output folder (PDF, HTML, CSV, PNG)
-│   ├── YYYYMMDD_VESSEL_DGNSS_VERIF_&lt;Obs&gt;_&lt;Ref&gt;/
-│   └── YYYYMMDD_VESSEL_HDG_VERIF_&lt;Obs&gt;_&lt;Baseline&gt;/
-├── 07_SVP/                               # Optional: SVP casts (.unb, .asvp, .s01, .m1)
-└── 08_Weather/                           # Optional: BOL-Weather workbooks (.xlsx)</pre>
+<pre>{html.escape(SAMPLE_FOLDER_STRUCTURE.strip())}</pre>
 
 <h2>3. Project Config File Format (<code>.toml</code>)</h2>
 <p>
@@ -239,18 +264,18 @@ _HELP_HTML = f"""
   </tr>
   <tr>
     <td><b>SVP Report</b> &amp; <b>SVP Comparison</b></td>
-    <td><code>.unb</code> (HYO2 SSM), <code>.asvp</code> (Kongsberg), <code>.s01</code> &amp; <code>.m1</code> (MVP)</td>
+    <td><code>.unb</code> (HYO2 SSM), <code>.asvp</code> (Kongsberg), <code>.s01</code> &amp; <code>.m1</code> (MVP), <code>.kmall</code> (Kongsberg SIS)</td>
     <td>SVP Report accepts a single file or a folder searched recursively. SVP Comparison compares any two formats on a 0.01 m overlapping depth grid.</td>
   </tr>
   <tr>
     <td><b>DGNSS Verification</b></td>
-    <td>NRCAN <code>.pos</code>, Inertial Explorer <code>.txt</code>, POS MV tab-separated <code>.txt</code>, Qinsy 3-col CSV <code>.txt</code></td>
-    <td>Enable <i>Include Delta Histograms</i> for marginal dE/dN plots; enable <i>Dynamic Verification Mode</i> when the vessel is underway.</td>
+    <td>NRCAN <code>.pos</code>, Inertial Explorer <code>.txt</code>, POS MV tab-separated <code>.txt</code>, Qinsy 3-col CSV <code>.txt</code>, Kongsberg <code>.kmall</code></td>
+    <td>Enable <i>Include Delta Histograms</i> for marginal dE/dN plots; choose Primary/Secondary KMALL position sensor under <i>Advanced Parameters</i>.</td>
   </tr>
   <tr>
     <td><b>Heading Verification</b></td>
-    <td>Position &amp; Vector Antenna: <code>.pos</code> / IE <code>.txt</code> / POS MV <code>.txt</code>; Observed Heading: Qinsy 2-col CSV or POS MV <code>.txt</code></td>
-    <td>Meridian convergence is computed per epoch via <code>pyproj</code>; antenna adjustment auto-fills from the selected project baseline.</td>
+    <td>Position &amp; Vector Antenna: <code>.pos</code> / IE <code>.txt</code> / POS MV <code>.txt</code>; Observed Heading: Qinsy 2-col CSV, POS MV <code>.txt</code>, or Kongsberg <code>.kmall</code></td>
+    <td>Meridian convergence is computed per epoch via <code>pyproj</code>; antenna adjustment auto-fills from the selected project baseline; choose Primary/Secondary KMALL heading sensor under <i>Advanced Parameters</i>.</td>
   </tr>
   <tr>
     <td><b>System Comparison</b></td>
@@ -261,6 +286,11 @@ _HELP_HTML = f"""
     <td><b>Weather Plots</b></td>
     <td>BOL-Weather Excel <code>.xlsx</code> (<code>openpyxl</code>)</td>
     <td>Generates wind roses, 16-sector Wind Force Shares, Sea State (Douglas), Air Temp/Pressure, and Wind Speed (kn) as PDF, PNGs, CSV, and HTML.</td>
+  </tr>
+  <tr>
+    <td><b>KMALL Extractor</b></td>
+    <td>Kongsberg <code>.kmall</code> (single file or batch folder)</td>
+    <td>Fast seek-based extraction of <code>#SVP</code> (<code>.asvp</code>), Primary/Secondary <code>#SPO</code> Position (Qinsy-ready UTM &amp; Lat/Lon CSV), and Primary/Secondary <code>#SKM</code> Heading &amp; Motion (Roll, Pitch, Heave) CSV (1 Hz or native rate).</td>
   </tr>
 </table>
 
@@ -285,11 +315,37 @@ dataplotter-cli heading-verify prim.pos sec.pos obs_hdg.txt \
 dataplotter-cli system-compare main.txt ref.txt --project-file Arctic_ISPRA.toml
 
 # BOL-Weather Plots from .xlsx
-dataplotter-cli weather-plots 08_Weather/VESSEL_BOL.xlsx --project-file Arctic_ISPRA.toml</pre>
+dataplotter-cli weather-plots 08_Weather/VESSEL_BOL.xlsx --project-file Arctic_ISPRA.toml
+
+# Extract SVP (.asvp), Primary/Secondary Position (UTM), and Heading from KMALL folder
+dataplotter-cli kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz</pre>
 
 </body>
 </html>
 """
+
+
+def create_sample_folder_structure(target_dir: Path) -> list[Path]:
+    """Create the recommended mobilization folder hierarchy and starter config templates."""
+    root = Path(target_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    created: list[Path] = []
+    for rel in SAMPLE_FOLDER_PATHS:
+        sub = root / rel
+        sub.mkdir(parents=True, exist_ok=True)
+        created.append(sub)
+
+    sample_toml = root / "Sample_Project.toml"
+    if not sample_toml.exists():
+        sample_toml.write_text(SAMPLE_TOML_TEMPLATE, encoding="utf-8")
+        created.append(sample_toml)
+
+    sample_txt = root / "Sample_Setup.txt"
+    if not sample_txt.exists():
+        sample_txt.write_text(SAMPLE_SETUP_TXT_TEMPLATE, encoding="utf-8")
+        created.append(sample_txt)
+
+    return created
 
 
 class HelpPageWidget(QWidget):
@@ -321,8 +377,25 @@ class HelpPageWidget(QWidget):
                 SAMPLE_SETUP_TXT_TEMPLATE, "Sample Setup .txt copied!"
             )
         )
+        btn_copy_tree = QPushButton("Copy Sample Folder Structure", self)
+        btn_copy_tree.setToolTip(
+            "Copy the recommended mobilization folder structure text to clipboard."
+        )
+        btn_copy_tree.clicked.connect(
+            lambda: self._copy_text(
+                SAMPLE_FOLDER_STRUCTURE, "Sample folder structure copied!"
+            )
+        )
+        btn_create_tree = QPushButton("Create Project Folders…", self)
+        btn_create_tree.setToolTip(
+            "Choose a destination folder and create the recommended 01_GNSS_Raw … 08_Weather folders and starter templates."
+        )
+        btn_create_tree.clicked.connect(self._create_folder_structure)
+
         toolbar.addWidget(btn_copy_toml)
         toolbar.addWidget(btn_copy_txt)
+        toolbar.addWidget(btn_copy_tree)
+        toolbar.addWidget(btn_create_tree)
         layout.addLayout(toolbar)
 
         self.browser = QTextBrowser(self)
@@ -335,3 +408,21 @@ class HelpPageWidget(QWidget):
         if clipboard is not None:
             clipboard.setText(text)
             self._status_label.setText(confirmation)
+
+    def _create_folder_structure(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select Destination Folder for Sample Project Structure",
+            str(Path.home()),
+        )
+        if not folder:
+            return
+        try:
+            create_sample_folder_structure(Path(folder))
+            self._status_label.setText(f"Created folders in {Path(folder).name}!")
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Could Not Create Folders",
+                f"Failed to create sample project folders:\n{exc}",
+            )

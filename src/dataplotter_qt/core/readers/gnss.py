@@ -349,9 +349,11 @@ def read_gnss_position_file(
     *,
     role: str = "Observed",
     include_geo: bool = False,
+    kmall_sensor: str = "Primary (Active)",
+    kmall_resample_1hz: bool = True,
     log: LogCallback | None = None,
 ) -> pd.DataFrame:
-    """Auto-detect and read a GNSS position file (.pos, Inertial Explorer, POS MV, or Qinsy TXT)."""
+    """Auto-detect and read a GNSS position file (.pos, .kmall, IE, POS MV, or Qinsy TXT)."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"GNSS input file not found: {file_path}")
@@ -359,6 +361,18 @@ def read_gnss_position_file(
     suffix = file_path.suffix.lower()
     if suffix == ".pos":
         return read_nrcan_pos(file_path, role=role, include_geo=include_geo, log=log)
+
+    if suffix == ".kmall":
+        from dataplotter_qt.core.readers.kmall import read_kmall_position_df
+
+        return read_kmall_position_df(
+            file_path,
+            role=role,
+            sensor=kmall_sensor,
+            resample_1hz=kmall_resample_1hz,
+            include_geo=include_geo,
+            log=log,
+        )
 
     if suffix in {".txt", ".csv"}:
         with file_path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -383,7 +397,7 @@ def read_gnss_position_file(
         return read_qinsy_gnss_txt(file_path, role=role, log=log)
 
     raise ValueError(
-        f"Unsupported GNSS file format '{file_path.suffix}'. Expected .pos, .txt, or .csv."
+        f"Unsupported GNSS file format '{file_path.suffix}'. Expected .pos, .kmall, .txt, or .csv."
     )
 
 
@@ -391,39 +405,57 @@ def read_heading_file(
     path: Path,
     *,
     role: str = "Observed",
+    kmall_sensor: str = "Primary (Active)",
+    kmall_resample_1hz: bool = True,
     log: LogCallback | None = None,
 ) -> pd.DataFrame:
-    """Read an observed heading file (Qinsy 2-column CSV `.txt`/`.csv` or POS MV tab-separated)."""
+    """Read an observed heading file (Qinsy CSV, POS MV tab-TXT, or Kongsberg `.kmall`)."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Heading input file not found: {file_path}")
 
-    with file_path.open("r", encoding="utf-8", errors="replace") as fh:
-        first_line = fh.readline().strip()
+    if file_path.suffix.lower() == ".kmall":
+        from dataplotter_qt.core.readers.kmall import read_kmall_heading_df
 
-    if "\t" in first_line and "UTCTime" in first_line and "Heading" in first_line:
-        df_raw = pd.read_csv(file_path, sep="\t", index_col=False)
-        out = pd.DataFrame(
-            {
-                "Datetime": pd.to_datetime(df_raw["UTCTime"], errors="coerce"),
-                f"HEADING_{role}": pd.to_numeric(df_raw["Heading"], errors="coerce"),
-            }
+        out = read_kmall_heading_df(
+            file_path,
+            role=role,
+            sensor=kmall_sensor,
+            resample_1hz=kmall_resample_1hz,
+            log=log,
         )
-        source_kind = "POS MV Heading"
+        source_kind = "KMALL Heading"
     else:
-        df_raw = pd.read_csv(file_path, sep=",", engine="python")
-        if df_raw.shape[1] < 2:
-            raise ValueError(
-                f"Heading file '{file_path.name}' has only {df_raw.shape[1]} column(s); "
-                f"expected at least 2 columns (Datetime, Heading)."
+        with file_path.open("r", encoding="utf-8", errors="replace") as fh:
+            first_line = fh.readline().strip()
+
+        if "\t" in first_line and "UTCTime" in first_line and "Heading" in first_line:
+            df_raw = pd.read_csv(file_path, sep="\t", index_col=False)
+            out = pd.DataFrame(
+                {
+                    "Datetime": pd.to_datetime(df_raw["UTCTime"], errors="coerce"),
+                    f"HEADING_{role}": pd.to_numeric(
+                        df_raw["Heading"], errors="coerce"
+                    ),
+                }
             )
-        out = pd.DataFrame(
-            {
-                "Datetime": pd.to_datetime(df_raw.iloc[:, 0], errors="coerce"),
-                f"HEADING_{role}": pd.to_numeric(df_raw.iloc[:, 1], errors="coerce"),
-            }
-        )
-        source_kind = "Heading TXT"
+            source_kind = "POS MV Heading"
+        else:
+            df_raw = pd.read_csv(file_path, sep=",", engine="python")
+            if df_raw.shape[1] < 2:
+                raise ValueError(
+                    f"Heading file '{file_path.name}' has only {df_raw.shape[1]} column(s); "
+                    f"expected at least 2 columns (Datetime, Heading)."
+                )
+            out = pd.DataFrame(
+                {
+                    "Datetime": pd.to_datetime(df_raw.iloc[:, 0], errors="coerce"),
+                    f"HEADING_{role}": pd.to_numeric(
+                        df_raw.iloc[:, 1], errors="coerce"
+                    ),
+                }
+            )
+            source_kind = "Heading TXT"
 
     out = out.dropna(subset=["Datetime", f"HEADING_{role}"]).reset_index(drop=True)
     if out.empty:

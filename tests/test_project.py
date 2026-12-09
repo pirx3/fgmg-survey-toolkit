@@ -164,6 +164,21 @@ def test_gui_project_dialog_and_mainwindow_restore(
     assert "[[baselines]]" in help_text
     assert "Baseline Trimble-Across HDG adjustment" in help_text
 
+    # Verify sample folder structure helper creates full mobilization hierarchy safely
+    from dataplotter_qt.gui.help_page import create_sample_folder_structure
+
+    scaffold_dir = tmp_path / "20260804_ARC_VERIF"
+    created = create_sample_folder_structure(scaffold_dir)
+    assert len(created) >= 14
+    assert (scaffold_dir / "01_GNSS_Raw" / "TRM-AL_Raw").is_dir()
+    assert (scaffold_dir / "02_GNSS_PPP" / "TRM-AC_PPP_NRCAN").is_dir()
+    assert (scaffold_dir / "05_Logos").is_dir()
+    assert (scaffold_dir / "06_Reports").is_dir()
+    assert (scaffold_dir / "07_SVP").is_dir()
+    assert (scaffold_dir / "08_Weather").is_dir()
+    assert (scaffold_dir / "Sample_Project.toml").is_file()
+    assert (scaffold_dir / "Sample_Setup.txt").is_file()
+
     win2._tool_list.setCurrentRow(0)
     assert win2._right_stack.currentIndex() == 0
     win2.close()
