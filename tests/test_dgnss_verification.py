@@ -11,25 +11,29 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QComboBox
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.geodesy import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.geodesy import (
     dms_to_decimal_degrees,
     meridian_convergence_deg,
     utm_epsg_from_lat_lon,
     wgs84_to_utm,
 )
-from dataplotter_qt.core.project import ProjectConfig, SensorCatalog, TimeSystemDefaults
-from dataplotter_qt.core.readers.gnss import read_gnss_position_file
-from dataplotter_qt.core.timeseries import (
+from fgmg_survey_toolkit.core.project import (
+    ProjectConfig,
+    SensorCatalog,
+    TimeSystemDefaults,
+)
+from fgmg_survey_toolkit.core.readers.gnss import read_gnss_position_file
+from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
     remove_outliers_sigma,
 )
-from dataplotter_qt.core.tools.dgnss_verification import (
+from fgmg_survey_toolkit.core.tools.dgnss_verification import (
     DgnssVerificationConfig,
     run_dgnss_verification,
 )
-from dataplotter_qt.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.app import MainWindow
 
 REAL_FGAU_DIR = Path(
     "/home/paul/Developer/QGIS-Processing-Scripts/test-data/20250612_FGAU_DGPS_HDG_VERIF"

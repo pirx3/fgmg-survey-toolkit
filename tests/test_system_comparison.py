@@ -9,14 +9,14 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.project import ProjectConfig
-from dataplotter_qt.core.readers.timeseries import read_generic_timeseries
-from dataplotter_qt.core.tools.system_comparison import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.project import ProjectConfig
+from fgmg_survey_toolkit.core.readers.timeseries import read_generic_timeseries
+from fgmg_survey_toolkit.core.tools.system_comparison import (
     SystemComparisonConfig,
     run_system_comparison,
 )
-from dataplotter_qt.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.app import MainWindow
 
 REAL_FGAU_HDG_DIR = Path(
     "/home/paul/Developer/QGIS-Processing-Scripts/test-data/"

@@ -12,33 +12,36 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.models import SvpReportConfig
-from dataplotter_qt.core.readers.gnss import read_gnss_position_file, read_heading_file
-from dataplotter_qt.core.readers.kmall import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.models import SvpReportConfig
+from fgmg_survey_toolkit.core.readers.gnss import (
+    read_gnss_position_file,
+    read_heading_file,
+)
+from fgmg_survey_toolkit.core.readers.kmall import (
     read_kmall_bundle,
     select_kmall_sensor,
 )
-from dataplotter_qt.core.readers.svp import read_svp_file
-from dataplotter_qt.core.tools.dgnss_verification import (
+from fgmg_survey_toolkit.core.readers.svp import read_svp_file
+from fgmg_survey_toolkit.core.tools.dgnss_verification import (
     DgnssVerificationConfig,
     run_dgnss_verification,
 )
-from dataplotter_qt.core.tools.heading_verification import (
+from fgmg_survey_toolkit.core.tools.heading_verification import (
     HeadingVerificationConfig,
     run_heading_verification,
 )
-from dataplotter_qt.core.tools.kmall_extractor import (
+from fgmg_survey_toolkit.core.tools.kmall_extractor import (
     KmallExtractorConfig,
     run_kmall_extractor,
 )
-from dataplotter_qt.core.tools.svp_comparison import (
+from fgmg_survey_toolkit.core.tools.svp_comparison import (
     SvpComparisonConfig,
     run_svp_comparison,
 )
-from dataplotter_qt.core.tools.svp_report import run_svp_report
-from dataplotter_qt.gui.app import MainWindow
-from dataplotter_qt.gui.cli_builder import build_cli_command
+from fgmg_survey_toolkit.core.tools.svp_report import run_svp_report
+from fgmg_survey_toolkit.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
 
 REAL_KMALL_PATH = Path(
     "/home/paul/Developer/mbsystem/deleted_files/0189_20260905_005941.kmall"
@@ -408,7 +411,7 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
             "export_full_metadata": True,
         },
     )
-    assert "dataplotter-cli kmall-extract" in cmd
+    assert "fgmg-survey kmall-extract" in cmd
     assert "--no-heading" in cmd
     assert "--no-motion" in cmd
     assert "--native-rate" in cmd

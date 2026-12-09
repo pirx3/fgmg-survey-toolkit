@@ -10,21 +10,21 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QComboBox
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.project import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.project import (
     BaselineSpec,
     ProjectConfig,
     SensorCatalog,
     TimeSystemDefaults,
 )
-from dataplotter_qt.core.tools.heading_verification import (
+from fgmg_survey_toolkit.core.tools.heading_verification import (
     HeadingVerificationConfig,
     calculate_grid_bearing,
     circular_diff_deg,
     circular_mean_and_2sigma,
     run_heading_verification,
 )
-from dataplotter_qt.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.app import MainWindow
 
 REAL_ARC_DIR = Path(
     "/home/paul/Developer/QGIS-Processing-Scripts/test-data/20250721_ARC_DGPS_HDG_VERIF"

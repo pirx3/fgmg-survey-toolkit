@@ -11,9 +11,9 @@ from pathlib import Path
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 
-from dataplotter_qt.core.project import BaselineSpec, ProjectConfig
-from dataplotter_qt.gui.app import MainWindow, PathPickerWidget
-from dataplotter_qt.gui.cli_builder import build_cli_command
+from fgmg_survey_toolkit.core.project import BaselineSpec, ProjectConfig
+from fgmg_survey_toolkit.gui.app import MainWindow, PathPickerWidget
+from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -46,7 +46,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
         project_path=proj,
     )
     tokens = shlex.split(cmd_svp)
-    assert tokens[0:2] == ["dataplotter-cli", "svp-report"]
+    assert tokens[0:2] == ["fgmg-survey", "svp-report"]
     assert "--project-file" in tokens and str(proj) in tokens
     assert "--individual-pdfs" in tokens
     assert "--png" in tokens
@@ -70,7 +70,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
     )
     tokens = shlex.split(cmd_cmp)
     assert tokens[0:4] == [
-        "dataplotter-cli",
+        "fgmg-survey",
         "svp-compare",
         "/data/cast1.unb",
         "/data/cast2.s01",
@@ -96,7 +96,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
         project_path=proj,
     )
     tokens = shlex.split(cmd_dgnss)
-    assert tokens[0:2] == ["dataplotter-cli", "dgnss-verify"]
+    assert tokens[0:2] == ["fgmg-survey", "dgnss-verify"]
     assert "--histogram" in tokens
     assert "--dynamic" in tokens
     assert "--remove-outliers" in tokens
@@ -119,7 +119,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
         project_path=proj,
     )
     tokens = shlex.split(cmd_hdg)
-    assert tokens[0:2] == ["dataplotter-cli", "heading-verify"]
+    assert tokens[0:2] == ["fgmg-survey", "heading-verify"]
     assert "--baseline" in tokens and "Trimble-Across (Ant#01-#04)" in tokens
     assert "--hdg-adjustment" in tokens and "-89.833" in tokens
 
@@ -139,7 +139,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
         project_path=proj,
     )
     tokens = shlex.split(cmd_sys)
-    assert tokens[0:2] == ["dataplotter-cli", "system-compare"]
+    assert tokens[0:2] == ["fgmg-survey", "system-compare"]
     assert "--main-adj" in tokens and "1.25" in tokens
     assert "--main-val-col" in tokens and "4" in tokens
     assert "--ref-header-row" in tokens and "3" in tokens
@@ -164,7 +164,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
         project_path=proj,
     )
     tokens = shlex.split(cmd_wx)
-    assert tokens[0:2] == ["dataplotter-cli", "weather-plots"]
+    assert tokens[0:2] == ["fgmg-survey", "weather-plots"]
     assert "--segment" in tokens and "Leg 1" in tokens
     assert "--png" in tokens
 
@@ -251,12 +251,12 @@ def test_main_window_recent_projects_and_cli_copy(tmp_path: Path) -> None:
     assert len(win._recent_menu.actions()) >= 1
 
     cmd = win.current_cli_command()
-    assert "dataplotter-cli svp-report" in cmd
+    assert "fgmg-survey svp-report" in cmd
     assert str(proj_file) in cmd
 
     win._select_tool("heading_verification")
     hdg_cmd = win.current_cli_command()
-    assert "dataplotter-cli heading-verify" in hdg_cmd
+    assert "fgmg-survey heading-verify" in hdg_cmd
     assert "--baseline" in hdg_cmd
     assert "Trimble-Across (Ant#01-#04)" in hdg_cmd
 
@@ -264,12 +264,12 @@ def test_main_window_recent_projects_and_cli_copy(tmp_path: Path) -> None:
 
 
 def test_pyinstaller_spec_build_script_and_workflow_valid() -> None:
-    spec_path = PROJECT_ROOT / "packaging" / "dataplotter.spec"
+    spec_path = PROJECT_ROOT / "packaging" / "fgmg_survey_toolkit.spec"
     assert spec_path.is_file()
     spec_text = spec_path.read_text(encoding="utf-8")
     ast.parse(spec_text)
-    assert 'name="DataPlotter"' in spec_text
-    assert 'name="dataplotter-cli"' in spec_text
+    assert 'name="FGMG-Survey-Toolkit"' in spec_text
+    assert 'name="fgmg-survey"' in spec_text
     assert "PySide6.QtWebEngine" in spec_text
     assert 'collect_data_files("pyproj")' in spec_text
     assert 'collect_data_files("plotly")' in spec_text

@@ -4,7 +4,7 @@
 
 ## Project Overview
 
-`dataplotter-qt` is a QGIS-independent native desktop GUI and batch CLI application for hydrographic QC, calibration verification, and report generation.
+`fgmg-survey-toolkit` (**FGMG Survey Toolkit**) is a QGIS-independent native desktop GUI and batch CLI application for hydrographic QC, calibration verification, Kongsberg `.kmall` extraction, and report generation.
 It migrates the standalone Fugro QGIS Processing scripts from `../QGIS-Processing-Scripts/` (excluding QGIS map-layer tools like `QAlg_seacat_mission_checker.py`) and ports all data readers from `../Dataplotter/src/dataplotter/dataio/readers/` into a fast, offline-capable toolkit for local Windows PCs and terminal batch workflows.
 
 - **Legacy reference scripts:** `../QGIS-Processing-Scripts/`
@@ -33,7 +33,7 @@ It migrates the standalone Fugro QGIS Processing scripts from `../QGIS-Processin
 | **Print Reports** | `matplotlib` + `Pillow` | Pixel-accurate A4 multi-page PDF and high-DPI PNG deliverables matching Fugro templates |
 | **Interactive Plots** | `plotly` | Standalone offline (`include_plotlyjs=True`) or CDN-linked `.html` deliverables opened in the system browser |
 | **Excel I/O** | `openpyxl` *(Phase 5)* | Modern `.xlsx` weather workbook ingestion (no legacy `.xls` / `xlrd`) |
-| **Windows Packaging** | `PyInstaller` (`onedir` → portable `.zip`) | Unzip-and-run offline folder (`DataPlotter.exe` + `dataplotter-cli.exe`), no admin rights required |
+| **Windows Packaging** | `PyInstaller` (`onedir` → portable `.zip`) | Unzip-and-run offline folder (`FGMG-Survey-Toolkit.exe` + `fgmg-survey.exe`), no admin rights required |
 | **Quality Gates** | `ruff`, `mypy`, `pytest` | Formatting, linting, static typing, and automated regression tests |
 
 ---
@@ -43,14 +43,18 @@ It migrates the standalone Fugro QGIS Processing scripts from `../QGIS-Processin
 ### Core Separation Rule (Strict)
 
 ```text
-dataplotter-qt/
+fgmg-survey-toolkit/
 ├── Agents.md
 ├── pyproject.toml
 ├── docs/
+│   ├── DEPLOYMENT.md
+│   ├── KMALL.md
 │   └── MIGRATION_PLAN.md
-├── resources/                  # Bundled default logos / styles
+├── packaging/
+│   ├── fgmg_survey_toolkit.spec
+│   └── build_portable.py
 ├── src/
-│   └── dataplotter_qt/
+│   └── fgmg_survey_toolkit/
 │       ├── core/               # PURE PYTHON ONLY — zero PySide6, Typer, or QGIS imports
 │       │   ├── models.py       # Shared typed dataclasses, callbacks
 │       │   ├── project.py      # ProjectConfig (.toml), baselines, sensor catalog, per-tool defaults
@@ -103,7 +107,7 @@ Always preserve these invariants when migrating or modifying tools:
 
 ## Development Workflow
 
-All commands run via `uv` from the `dataplotter-qt/` project directory:
+All commands run via `uv` from the `fgmg-survey-toolkit/` project directory:
 
 ```bash
 # Sync environment
@@ -120,10 +124,10 @@ uv run mypy src/
 QT_QPA_PLATFORM=offscreen uv run pytest
 
 # Launch desktop GUI
-uv run dataplotter
+uv run fgmg-survey-toolkit
 
 # Run CLI help
-uv run dataplotter-cli --help
+uv run fgmg-survey --help
 ```
 
 ### Quality Gates Before Finishing Any Task

@@ -1,7 +1,7 @@
 [project]
-name = "dataplotter-qt"
+name = "fgmg-survey-toolkit"
 version = "0.1.0"
-description = "QGIS-independent desktop (PySide6) and batch CLI (Typer) hydrographic QC & reporting toolkit"
+description = "FGMG Survey Toolkit — QGIS-independent desktop (PySide6) and batch CLI (Typer) hydrographic QC, KMALL extraction & reporting toolkit"
 readme = "README.md"
 authors = [
     { name = "Paul Rybinski", email = "pirx3@posteo.net" },
@@ -20,8 +20,8 @@ dependencies = [
 ]
 
 [project.scripts]
-dataplotter = "dataplotter_qt.gui.app:main"
-dataplotter-cli = "dataplotter_qt.cli:app"
+fgmg-survey-toolkit = "fgmg_survey_toolkit.gui.app:main"
+fgmg-survey = "fgmg_survey_toolkit.cli:app"
 
 [dependency-groups]
 dev = [

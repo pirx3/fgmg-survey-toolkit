@@ -11,21 +11,21 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.models import OperationCancelledError, SvpReportConfig
-from dataplotter_qt.core.project import ProjectConfig
-from dataplotter_qt.core.readers import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.models import OperationCancelledError, SvpReportConfig
+from fgmg_survey_toolkit.core.project import ProjectConfig
+from fgmg_survey_toolkit.core.readers import (
     decimal_degrees_to_ddm,
     discover_svp_files,
     extract_probe_type,
     extract_profile_number,
     read_svp_file,
 )
-from dataplotter_qt.core.tools.svp_report import (
+from fgmg_survey_toolkit.core.tools.svp_report import (
     make_svp_plotly_figure,
     run_svp_report,
 )
-from dataplotter_qt.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.app import MainWindow
 
 REAL_UNB_DIR = Path("/home/paul/Developer/QGIS-Processing-Scripts/test-data/svp/unb")
 REAL_LOGO_PATH = Path("/home/paul/Developer/Dataplotter/resources/fugro_logo.png")

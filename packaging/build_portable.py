@@ -1,4 +1,4 @@
-"""Build a portable DataPlotter Qt distribution folder and `.zip` archive via PyInstaller."""
+"""Build a portable FGMG Survey Toolkit distribution folder and `.zip` archive via PyInstaller."""
 
 from __future__ import annotations
 
@@ -8,24 +8,24 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dataplotter_qt import __version__
+from fgmg_survey_toolkit import __version__
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SPEC_PATH = PROJECT_ROOT / "packaging" / "dataplotter.spec"
+SPEC_PATH = PROJECT_ROOT / "packaging" / "fgmg_survey_toolkit.spec"
 DIST_ROOT = PROJECT_ROOT / "dist"
-BUNDLE_DIR = DIST_ROOT / "DataPlotter"
+BUNDLE_DIR = DIST_ROOT / "FGMG-Survey-Toolkit"
 
-_PORTABLE_README = f"""DataPlotter Qt v{__version__} — Portable Edition
-==================================================
+_PORTABLE_README = f"""FGMG Survey Toolkit v{__version__} — Portable Edition
+======================================================
 
 No installation or administrator privileges required.
 
 Quick Start (Windows):
-  1. Unzip this folder anywhere on your PC (e.g. C:\\Tools\\DataPlotter\\).
-  2. Double-click `DataPlotter.exe` to open the desktop application.
+  1. Unzip this folder anywhere on your PC (e.g. C:\\Tools\\FGMG-Survey-Toolkit\\).
+  2. Double-click `FGMG-Survey-Toolkit.exe` to open the desktop application.
   3. For batch terminal processing, double-click `open_cli_shell.bat` or run:
-       dataplotter-cli.exe --help
-       dataplotter-cli.exe svp-report <folder> --project-file <project.toml>
+       fgmg-survey.exe --help
+       fgmg-survey.exe svp-report <folder> --project-file <project.toml>
 
 Inside the GUI, click "Help / Guide" for project folder layout, TOML config examples,
 legacy Setup.txt import instructions, and CLI quick reference.
@@ -33,7 +33,7 @@ legacy Setup.txt import instructions, and CLI quick reference.
 
 _OPEN_CLI_BAT = """@echo off
 set "PATH=%~dp0;%PATH%"
-echo DataPlotter Qt CLI ready. Try: dataplotter-cli --help
+echo FGMG Survey Toolkit CLI ready. Try: fgmg-survey --help
 cmd /k
 """
 
@@ -47,7 +47,7 @@ def _platform_tag() -> str:
 
 
 def build_portable_zip() -> Path:
-    """Run PyInstaller and package `dist/DataPlotter/` into a versioned portable `.zip`."""
+    """Run PyInstaller and package `dist/FGMG-Survey-Toolkit/` into a versioned portable `.zip`."""
     cmd = [
         sys.executable,
         "-m",
@@ -68,9 +68,9 @@ def build_portable_zip() -> Path:
     if platform.system().lower() == "windows":
         (BUNDLE_DIR / "open_cli_shell.bat").write_text(_OPEN_CLI_BAT, encoding="utf-8")
 
-    archive_base = DIST_ROOT / f"DataPlotter-v{__version__}-{_platform_tag()}"
+    archive_base = DIST_ROOT / f"FGMG-Survey-Toolkit-v{__version__}-{_platform_tag()}"
     zip_path = Path(
-        shutil.make_archive(str(archive_base), "zip", DIST_ROOT, "DataPlotter")
+        shutil.make_archive(str(archive_base), "zip", DIST_ROOT, "FGMG-Survey-Toolkit")
     )
     print(
         f"Created portable archive: {zip_path} ({zip_path.stat().st_size / (1024 * 1024):.1f} MB)"

@@ -1,12 +1,12 @@
 # Kongsberg KMALL Implementation Guide
 
-DataPlotter Qt includes native, high-speed support for **Kongsberg `.kmall`** multibeam binary files (Seafloor Information System — SIS v5), both through a dedicated **KMALL Extractor** tool (for batch ASCII export) and via direct `.kmall` input in **SVP Report**, **SVP Comparison**, **DGNSS Verification**, and **Heading Verification**.
+FGMG Survey Toolkit includes native, high-speed support for **Kongsberg `.kmall`** multibeam binary files (Seafloor Information System — SIS v5), both through a dedicated **KMALL Extractor** tool (for batch ASCII export) and via direct `.kmall` input in **SVP Report**, **SVP Comparison**, **DGNSS Verification**, and **Heading Verification**.
 
 ---
 
 ## 1. Architecture & Performance
 
-The binary reader lives in [`src/dataplotter_qt/core/readers/kmall.py`](../src/dataplotter_qt/core/readers/kmall.py) and follows the **Kongsberg Maritime KMALL format specification (EMdgmFormat Rev J)** and **Val Schmidt's [`valschmidt/kmall`](https://github.com/valschmidt/kmall)** (BSD-2-Clause) parsing conventions.
+The binary reader lives in [`src/fgmg_survey_toolkit/core/readers/kmall.py`](../src/fgmg_survey_toolkit/core/readers/kmall.py) and follows the **Kongsberg Maritime KMALL format specification (EMdgmFormat Rev J)** and **Val Schmidt's [`valschmidt/kmall`](https://github.com/valschmidt/kmall)** (BSD-2-Clause) parsing conventions.
 
 - **Zero extra dependencies:** Built purely on Python stdlib `struct` + `numpy` / `pandas` / `pyproj`.
 - **Seek-based skipping:** Every KMALL datagram begins with a 20-byte `EMdgmHeader` containing `numBytesDgm` (`uint32`) and `dgmType` (`4s`). Large bathymetry (`#MRZ`) and water-column (`#MWC`) packets — typically >95% of file size — are skipped via `file.seek()`.
@@ -41,7 +41,7 @@ Users can select a sensor in DGNSS/Heading Verification by role or explicit ID:
 
 In real EM2040 logs, `#SPO` position records often arrive at 5 Hz with sub-second offsets (e.g., `.044 s`, `.100 s`), while `#SKM` attitude/motion records log at ~100 Hz. Meanwhile, post-processed NRCAN / Inertial Explorer PPP `.pos` files are typically 1 Hz on exact whole seconds (`.00 s`).
 
-Implemented in [`core/readers/kmall.py`](../src/dataplotter_qt/core/readers/kmall.py) (`_interpolate_to_1hz_grid`, `resample_position_1hz`, `resample_heading_1hz`), the default 1 Hz resampling (`resample_1hz=True`) uses **gap-safe pointwise linear/circular interpolation onto exact whole-second UTC epochs** rather than boxcar averaging or nearest-neighbor snapping:
+Implemented in [`core/readers/kmall.py`](../src/fgmg_survey_toolkit/core/readers/kmall.py) (`_interpolate_to_1hz_grid`, `resample_position_1hz`, `resample_heading_1hz`), the default 1 Hz resampling (`resample_1hz=True`) uses **gap-safe pointwise linear/circular interpolation onto exact whole-second UTC epochs** rather than boxcar averaging or nearest-neighbor snapping:
 
 ### Step-by-Step Algorithm
 1. **Sort & Deduplicate Timestamps:** Raw sensor epochs (`time_sec + time_nanosec * 1e-9`) are stably sorted and filtered to strictly increasing timestamps (`diff > 0`).
@@ -50,7 +50,7 @@ Implemented in [`core/readers/kmall.py`](../src/dataplotter_qt/core/readers/kmal
 4. **Pointwise Linear & Circular Interpolation:**
    - **Linear channels (`Roll`, `Pitch`, `Heave`, `Lat`, `Lon`, `Height`, `SOG`, `FixQuality`):** Evaluated at each exact whole second via `np.interp(grid, t_u, vals)` from the two immediately bracketing samples (at 100 Hz those samples are only **10 ms apart**, e.g., `.991 s` and `.001 s`, yielding the exact instantaneous state at `.000 s`).
    - **Angular channels (`Heading`, `COG`):** Converted to radians, unwrapped across the `0° / 360°` boundary with `np.unwrap(np.deg2rad(vals))`, linearly interpolated with `np.interp`, and wrapped back into `[0°, 360°)` — preventing `~180°` wrap spikes when crossing North.
-5. **Automatic UTM Projection:** After interpolating `Lat` and `Lon` to 1 Hz, `wgs84_to_utm()` in [`core/geodesy.py`](../src/dataplotter_qt/core/geodesy.py) projects the 1 Hz positions into UTM Easting/Northing via `pyproj` (and `meridian_convergence_array()` computes meridian convergence when geographic metadata is requested).
+5. **Automatic UTM Projection:** After interpolating `Lat` and `Lon` to 1 Hz, `wgs84_to_utm()` in [`core/geodesy.py`](../src/fgmg_survey_toolkit/core/geodesy.py) projects the 1 Hz positions into UTM Easting/Northing via `pyproj` (and `meridian_convergence_array()` computes meridian convergence when geographic metadata is requested).
 
 ### Why This Method (and When to Use Native Rate)
 - **Zero time-skew bias:** Nearest-neighbor rounding shifts sub-second samples (e.g., 100 ms at 2.8 m/s ≈ 28 cm along-track bias in Dynamic DGNSS Verification), while 1-second boxcar averaging smears dynamic turns and roll/pitch peaks. Pointwise interpolation evaluates the exact instantaneous sensor value at `.000 s` to match 1 Hz instantaneous PPP epochs.
@@ -61,7 +61,7 @@ Implemented in [`core/readers/kmall.py`](../src/dataplotter_qt/core/readers/kmal
 ## 4. Two Ways to Work with `.kmall` Files
 
 ### Workflow A — Dedicated **KMALL Extractor** (Recommended for Multi-File Sessions)
-Implemented in [`src/dataplotter_qt/core/tools/kmall_extractor.py`](../src/dataplotter_qt/core/tools/kmall_extractor.py) and registered in the GUI sidebar under **Data Extraction → KMALL Extractor**.
+Implemented in [`src/fgmg_survey_toolkit/core/tools/kmall_extractor.py`](../src/fgmg_survey_toolkit/core/tools/kmall_extractor.py) and registered in the GUI sidebar under **Data Extraction → KMALL Extractor**.
 
 Accepts a **single `.kmall` file** or an **entire folder of `.kmall` files** (searched recursively and merged chronologically) and writes reusable ASCII outputs ready for DGNSS Verification, Heading Verification, SVP Report/Comparison, System Comparison, or Qinsy/SIS:
 
@@ -80,7 +80,7 @@ Accepts a **single `.kmall` file** or an **entire folder of `.kmall` files** (se
 
 ### Workflow B — Direct `.kmall` Input in Existing Tools
 For quick single-file checks, `.kmall` files can be selected directly without pre-extraction:
-- **SVP Report (`svp-report`) & SVP Comparison (`svp-compare`):** `.kmall` is dispatched automatically in [`core/readers/svp.py`](../src/dataplotter_qt/core/readers/svp.py) (`SUPPORTED_SVP_EXTENSIONS`). Reads Depth, SV, Temp, Salinity, timestamp, and Lat/Lon from `#SVP`.
+- **SVP Report (`svp-report`) & SVP Comparison (`svp-compare`):** `.kmall` is dispatched automatically in [`core/readers/svp.py`](../src/fgmg_survey_toolkit/core/readers/svp.py) (`SUPPORTED_SVP_EXTENSIONS`). Reads Depth, SV, Temp, Salinity, timestamp, and Lat/Lon from `#SVP`.
 - **DGNSS Verification (`dgnss-verify`):** Select a `.kmall` file as Observed (or Reference) GNSS and choose **KMALL Position Sensor** under *Advanced Parameters* (remember to set Observed Time System to `UTC`, matching KMALL timestamps).
 - **Heading Verification (`heading-verify`):** Select a `.kmall` file as Observed Heading and choose **KMALL Heading Sensor** under *Advanced Parameters* (Observed Heading Time System = `UTC`).
 
@@ -90,23 +90,23 @@ For quick single-file checks, `.kmall` files can be selected directly without pr
 
 ```bash
 # Batch-extract all .kmall files in a folder at 1 Hz whole-second UTC
-dataplotter-cli kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz
+fgmg-survey kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz
 
 # Extract only Heading at full native 100 Hz sensor rate (minimal Qinsy TXT only)
-dataplotter-cli kmall-extract ./0189_20260905_005941.kmall \
-  --out ./hdg_native --no-svp --no-position --native-rate --minimal-csv
+fgmg-survey kmall-extract ./0189_20260905_005941.kmall \
+  --out ./hdg_native --no-svp --no-position --no-motion --native-rate --minimal-csv
 
 # Direct SVP Report from a .kmall file
-dataplotter-cli svp-report ./0189_20260905_005941.kmall --project-file ./Arctic_ISPRA.toml
+fgmg-survey svp-report ./0189_20260905_005941.kmall --project-file ./Arctic_ISPRA.toml
 
 # Direct DGNSS Verification using the Secondary (Passive) KMALL position sensor
-dataplotter-cli dgnss-verify ./0189_20260905_005941.kmall ./ref_ppp.pos \
+fgmg-survey dgnss-verify ./0189_20260905_005941.kmall ./ref_ppp.pos \
   --project-file ./Arctic_ISPRA.toml \
   --observed-ts UTC --reference-ts GPS \
   --kmall-sensor "Secondary (Passive)"
 
 # Direct Heading Verification using the Primary (Active) KMALL heading sensor
-dataplotter-cli heading-verify ./prim.pos ./sec.pos ./0189_20260905_005941.kmall \
+fgmg-survey heading-verify ./prim.pos ./sec.pos ./0189_20260905_005941.kmall \
   --project-file ./Arctic_ISPRA.toml \
   --baseline "Trimble-Across" \
   --observed-ts UTC --reference-ts GPS \

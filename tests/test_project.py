@@ -9,19 +9,21 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.project import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.project import (
     BaselineSpec,
     ProjectConfig,
     SensorCatalog,
     TimeSystemDefaults,
 )
-from dataplotter_qt.gui.app import MainWindow
-from dataplotter_qt.gui.project_dialog import ProjectSettingsDialog
+from fgmg_survey_toolkit.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.project_dialog import ProjectSettingsDialog
 
-REAL_SETUP_TXT = Path(
-    "/home/paul/Developer/dataplotter-qt/docs/20260804_ARC_DGPS_HDG_VERIF/"
-    "20260804_ARC_DGPS_HDG_VERIF_Setup.txt"
+REAL_SETUP_TXT = (
+    Path(__file__).resolve().parent.parent
+    / "docs"
+    / "20260804_ARC_DGPS_HDG_VERIF"
+    / "20260804_ARC_DGPS_HDG_VERIF_Setup.txt"
 )
 
 
@@ -165,7 +167,7 @@ def test_gui_project_dialog_and_mainwindow_restore(
     assert "Baseline Trimble-Across HDG adjustment" in help_text
 
     # Verify sample folder structure helper creates full mobilization hierarchy safely
-    from dataplotter_qt.gui.help_page import create_sample_folder_structure
+    from fgmg_survey_toolkit.gui.help_page import create_sample_folder_structure
 
     scaffold_dir = tmp_path / "20260804_ARC_VERIF"
     created = create_sample_folder_structure(scaffold_dir)

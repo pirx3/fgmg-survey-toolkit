@@ -48,15 +48,15 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: uv run pytest -v
-      - name: Build portable ZIP (DataPlotter.exe + dataplotter-cli.exe)
+      - name: Build portable ZIP (FGMG-Survey-Toolkit.exe + fgmg-survey.exe)
         run: uv run python packaging/build_portable.py
       - name: Smoke-test bundled CLI executable
         shell: pwsh
         run: |
-          .\dist\DataPlotter\dataplotter-cli.exe --help
-          .\dist\DataPlotter\dataplotter-cli.exe version
+          .\dist\FGMG-Survey-Toolkit\fgmg-survey.exe --help
+          .\dist\FGMG-Survey-Toolkit\fgmg-survey.exe version
       - name: Upload portable Windows ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: DataPlotter-win64-portable
-          path: dist/DataPlotter-v*-win64.zip
+          name: FGMG-Survey-Toolkit-win64-portable
+          path: dist/FGMG-Survey-Toolkit-v*-win64.zip

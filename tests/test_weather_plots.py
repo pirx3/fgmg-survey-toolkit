@@ -11,18 +11,18 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
-from dataplotter_qt.cli import app as cli_app
-from dataplotter_qt.core.project import ProjectConfig
-from dataplotter_qt.core.readers.weather import (
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.project import ProjectConfig
+from fgmg_survey_toolkit.core.readers.weather import (
     COMPASS_16_DEGREES,
     read_bol_weather_excel,
 )
-from dataplotter_qt.core.tools.weather_plots import (
+from fgmg_survey_toolkit.core.tools.weather_plots import (
     WeatherPlotsConfig,
     compute_wind_force_shares,
     run_weather_plots,
 )
-from dataplotter_qt.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.app import MainWindow
 
 
 @pytest.fixture(scope="session")
