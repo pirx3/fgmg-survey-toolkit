@@ -74,6 +74,8 @@ Accepts a **single `.kmall` file** or an **entire folder of `.kmall` files** (se
 | **Heading (Qinsy-ready)** | `<prefix>_HDG_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Heading` (UTC) |
 | **Motion (Roll/Pitch/Heave)** | `<prefix>_MOT_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Roll,Pitch,Heave` (UTC) |
 | **Attitude (Full)** | `<prefix>_ATT_<Primary\|Secondary>_ID<n>_<1Hz\|native>_Full.csv` | `Datetime,Heading,Roll,Pitch,Heave` |
+| **Track Map HTML** | `<prefix>_Track_Map.html` | Interactive Leaflet map with Primary/Secondary `#SPO` track polylines, start/end & timestamp markers, extracted `#SVP` casts, and Esri/EMODnet/GEBCO/OpenSeaMap layers (`--map/--no-map`) |
+| **Motion Plot HTML** | `<prefix>_Motion_Plot.html` | Interactive WebGL Plotly HTML time-series plot of Roll (°), Pitch (°), and Heave (m) for Primary/Secondary `#SKM` sensors with summary statistics table (`--motion-html/--no-motion-html`) |
 | **Summary** | `<prefix>_kmall_summary.txt` | Echo sounder model, sensor inventory, epoch counts, and output filenames |
 
 > **Tip — Primary vs. Secondary Comparison:** Run **KMALL Extractor** on a folder of `.kmall` files, then load the exported `POS_Primary_*_UTM.txt` and `POS_Secondary_*_UTM.txt` directly into **DGNSS Verification** (or `HDG_Primary_*.txt` and `HDG_Secondary_*.txt` into **System Comparison**) to compare the vessel's primary and backup sensors directly!

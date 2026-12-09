@@ -87,6 +87,7 @@ class ToolRunOutput:
     summary: str
     primary_pdf: Path | None = None
     primary_html: Path | None = None
+    primary_map: Path | None = None
     primary_csv: Path | None = None
 
 
@@ -159,6 +160,7 @@ def _run_svp_report_tool(
         save_png=bool(values.get("save_png", False)),
         save_csv=bool(values.get("save_csv", True)),
         save_html=bool(values.get("save_html", True)),
+        save_map=bool(values.get("save_map", True)),
         offline_html=bool(values.get("offline_html", True)),
         remove_zero_depth=bool(values.get("remove_zero_depth", True)),
         max_depth=max_depth,
@@ -178,6 +180,7 @@ def _run_svp_report_tool(
         ),
         primary_pdf=result.pdf_files[0] if result.pdf_files else None,
         primary_html=result.html_files[0] if result.html_files else None,
+        primary_map=result.map_html_file,
         primary_csv=result.csv_file,
     )
 
@@ -241,6 +244,13 @@ SVP_REPORT_TOOL = ToolSpec(
             kind="bool",
             default=True,
             help_text="Export interactive HTML plot (with cast selector for batches).",
+        ),
+        ParamSpec(
+            name="save_map",
+            label="SVP Location Map HTML (OpenSeaMap)",
+            kind="bool",
+            default=True,
+            help_text="Export interactive Leaflet + OpenSeaMap HTML with cast markers, metadata popups, and mini SV profiles.",
         ),
         ParamSpec(
             name="save_csv",
@@ -1833,6 +1843,9 @@ def _run_kmall_extractor_tool(
         extract_motion=bool(values.get("extract_motion", True)),
         resample_1hz=bool(values.get("resample_1hz", True)),
         export_full_metadata=bool(values.get("export_full_metadata", True)),
+        save_map=bool(values.get("save_map", True)),
+        save_motion_html=bool(values.get("save_motion_html", True)),
+        offline_html=bool(values.get("offline_html", True)),
     )
     result = run_kmall_extractor(
         config,
@@ -1847,6 +1860,8 @@ def _run_kmall_extractor_tool(
             f"{len(result.svp_files)} SVP, {len(result.position_files)} position, "
             f"{len(result.heading_files)} heading, {len(result.motion_files)} motion file(s)."
         ),
+        primary_html=result.motion_html_file,
+        primary_map=result.map_html_file,
         primary_csv=result.summary_file,
     )
 
@@ -1913,12 +1928,34 @@ KMALL_EXTRACTOR_TOOL = ToolSpec(
             help_text="Interpolates sub-second #SPO and 100 Hz #SKM timestamps to whole UTC seconds for 1 Hz PPP matching.",
         ),
         ParamSpec(
+            name="save_map",
+            label="Vessel Track Map HTML (Leaflet)",
+            kind="bool",
+            default=True,
+            help_text="Export interactive Leaflet HTML map showing vessel navigation track polyline(s) and extracted SVP casts.",
+        ),
+        ParamSpec(
+            name="save_motion_html",
+            label="Interactive Motion Plot HTML (Roll / Pitch / Heave)",
+            kind="bool",
+            default=True,
+            help_text="Export interactive WebGL Plotly HTML time-series plot of Roll, Pitch, and Heave with summary statistics.",
+        ),
+        ParamSpec(
             name="export_full_metadata",
             label="Also Export Full Metadata CSVs",
             kind="bool",
             default=True,
             advanced=True,
             help_text="Also writes Lat/Lon/Height/SOG/COG CSV, Roll/Pitch/Heave CSV, and SVP CTD CSV.",
+        ),
+        ParamSpec(
+            name="offline_html",
+            label="Offline Self-Contained HTML",
+            kind="bool",
+            default=True,
+            advanced=True,
+            help_text="Embeds Plotly.js inside Motion HTML so it opens without internet access.",
         ),
     ),
     runner=_run_kmall_extractor_tool,

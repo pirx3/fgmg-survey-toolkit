@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
+from fgmg_survey_toolkit.core.mapping import write_svp_map_html
 from fgmg_survey_toolkit.core.models import (
     LogCallback,
     OperationCancelledError,
@@ -559,6 +560,9 @@ def run_svp_report(
     combined_pdf_path = out_dir / f"{timestamp}_SVP_Report.pdf"
     combined_pdf = PdfPages(combined_pdf_path, metadata=pdf_metadata)
     individual_pdf_files: list[Path] = []
+    individual_pdf_by_stem: dict[str, Path] = {}
+    individual_png_by_stem: dict[str, Path] = {}
+    individual_html_by_stem: dict[str, Path] = {}
 
     _emit(log, "info", f"Found {len(files)} SVP file(s) in {config.input_path}")
 
@@ -613,6 +617,7 @@ def run_svp_report(
                         bbox_inches="tight",
                     )
                     result.png_files.append(png_path)
+                    individual_png_by_stem[svp_path.stem] = png_path
                     _emit(log, "info", f"Saved PNG: {png_path.name}")
 
                 combined_pdf.savefig(fig, dpi=DPI_DEFAULT)
@@ -622,6 +627,7 @@ def run_svp_report(
                     with PdfPages(ind_pdf_path, metadata=pdf_metadata) as single_pdf:
                         single_pdf.savefig(fig, dpi=DPI_DEFAULT)
                     individual_pdf_files.append(ind_pdf_path)
+                    individual_pdf_by_stem[svp_path.stem] = ind_pdf_path
                     _emit(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
             finally:
                 plt.close(fig)
@@ -672,11 +678,31 @@ def run_svp_report(
                 html_fig = make_svp_plotly_figure([profile], title=config.title)
                 html_fig.write_html(str(html_path), include_plotlyjs=include_js)
                 result.html_files.append(html_path)
+                individual_html_by_stem[profile.source_path.stem] = html_path
             _emit(
                 log,
                 "info",
                 f"Saved {len(result.profiles)} individual interactive HTML file(s)",
             )
+
+    _check_cancelled(cancel_event)
+    if config.save_map:
+        map_html_path = out_dir / f"{timestamp}_SVP_Map.html"
+        written_map = write_svp_map_html(
+            result.profiles,
+            map_html_path,
+            title=f"{config.title} — Cast Locations",
+            vessel=config.vessel,
+            project_name=config.project_name,
+            client_name=config.client_name,
+            individual_html_by_stem=individual_html_by_stem,
+            individual_pdf_by_stem=individual_pdf_by_stem,
+            individual_png_by_stem=individual_png_by_stem,
+            log=log,
+        )
+        if written_map is not None:
+            result.map_html_file = written_map
+            _emit(log, "success", f"Saved SVP location map HTML: {written_map}")
 
     if progress:
         progress(100)

@@ -2,23 +2,34 @@
 
 from __future__ import annotations
 
+import json
+import re
 import struct
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
 from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.mapping import (
+    EMODNET_WMS_URL,
+    ESRI_OCEAN_TILE_URL,
+    GEBCO_WMS_URL,
+    OPENSEAMAP_TILE_URL,
+    make_kmall_track_map_html,
+)
 from fgmg_survey_toolkit.core.models import SvpReportConfig
 from fgmg_survey_toolkit.core.readers.gnss import (
     read_gnss_position_file,
     read_heading_file,
 )
 from fgmg_survey_toolkit.core.readers.kmall import (
+    KmallSensorSeries,
     read_kmall_bundle,
     select_kmall_sensor,
 )
@@ -33,6 +44,7 @@ from fgmg_survey_toolkit.core.tools.heading_verification import (
 )
 from fgmg_survey_toolkit.core.tools.kmall_extractor import (
     KmallExtractorConfig,
+    make_kmall_motion_plotly_figure,
     run_kmall_extractor,
 )
 from fgmg_survey_toolkit.core.tools.svp_comparison import (
@@ -42,6 +54,7 @@ from fgmg_survey_toolkit.core.tools.svp_comparison import (
 from fgmg_survey_toolkit.core.tools.svp_report import run_svp_report
 from fgmg_survey_toolkit.gui.app import MainWindow
 from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
+from fgmg_survey_toolkit.gui.tool_specs import ToolRunOutput
 
 REAL_KMALL_PATH = Path(
     "/home/paul/Developer/mbsystem/deleted_files/0189_20260905_005941.kmall"
@@ -214,6 +227,7 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
             output_folder=out_dir,
             resample_1hz=True,
             export_full_metadata=True,
+            offline_html=False,
         )
     )
     assert res.files_scanned == 1
@@ -225,7 +239,36 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
     assert any("HDG_Secondary_ID0_1Hz.txt" in p.name for p in res.heading_files)
     assert any("MOT_Primary_ID1_1Hz.txt" in p.name for p in res.motion_files)
     assert any("MOT_Secondary_ID0_1Hz.txt" in p.name for p in res.motion_files)
+    assert res.map_html_file is not None and res.map_html_file.is_file()
+    assert res.map_html_file.name == "line_01_Track_Map.html"
+    assert res.motion_html_file is not None and res.motion_html_file.is_file()
+    assert res.motion_html_file.name == "line_01_Motion_Plot.html"
     assert res.summary_file is not None and res.summary_file.is_file()
+
+    motion_html = res.motion_html_file.read_text(encoding="utf-8")
+    assert "Roll (\\u00b0)" in motion_html or "Roll (°)" in motion_html
+    assert "Pitch (\\u00b0)" in motion_html or "Pitch (°)" in motion_html
+    assert "Heave (m)" in motion_html
+    assert "Motion Summary Statistics" in motion_html
+
+    # Verify interactive navigation track map HTML layers, polylines, endpoints, and SVP cast
+    map_html = res.map_html_file.read_text(encoding="utf-8")
+    assert ESRI_OCEAN_TILE_URL in map_html
+    assert EMODNET_WMS_URL in map_html
+    assert GEBCO_WMS_URL in map_html
+    assert OPENSEAMAP_TILE_URL in map_html
+    assert "layers: [esriImageryLayer, openseamapLayer]" in map_html
+    assert "tile.openstreetmap.org" not in map_html
+    data_match = re.search(r"const DATA = (\{.*?\});", map_html)
+    assert data_match is not None
+    map_data = json.loads(data_match.group(1))
+    assert len(map_data["tracks"]) == 2
+    assert map_data["tracks"][0]["visible_by_default"] is True
+    assert map_data["tracks"][1]["visible_by_default"] is False
+    assert len(map_data["tracks"][0]["segments"][0]) >= 10
+    assert len(map_data["endpoints"]) == 2
+    assert len(map_data["svp_casts"]) == 1
+    assert "svp-sparkline" in map_data["svp_casts"][0]["popup_html"]
 
     # Verify Motion ASCII output columns & values (Datetime, Roll, Pitch, Heave)
     import pandas as pd
@@ -258,15 +301,43 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
     runner = CliRunner()
     cli_res = runner.invoke(
         cli_app,
-        ["kmall-extract", str(kmall_file), "--out", str(cli_out), "--1hz"],
+        [
+            "kmall-extract",
+            str(kmall_file),
+            "--out",
+            str(cli_out),
+            "--1hz",
+            "--cdn-html",
+        ],
     )
     assert cli_res.exit_code == 0, cli_res.output
     assert list(cli_out.glob("*.asvp"))
     assert list(cli_out.glob("*_UTM.txt"))
     assert list(cli_out.glob("*_HDG_*.txt"))
     assert list(cli_out.glob("*_MOT_*.txt"))
+    assert list(cli_out.glob("*_Track_Map.html"))
+    assert list(cli_out.glob("*_Motion_Plot.html"))
+    assert "Map HTML:" in cli_res.output
+    assert "Motion HTML:" in cli_res.output
 
-    # Motion-only extraction CLI test
+    # --no-map and --no-motion-html suppress HTML deliverables
+    cli_nomap_out = tmp_path / "cli_nomap"
+    cli_nomap = runner.invoke(
+        cli_app,
+        [
+            "kmall-extract",
+            str(kmall_file),
+            "--out",
+            str(cli_nomap_out),
+            "--no-map",
+            "--no-motion-html",
+        ],
+    )
+    assert cli_nomap.exit_code == 0, cli_nomap.output
+    assert not list(cli_nomap_out.glob("*_Track_Map.html"))
+    assert not list(cli_nomap_out.glob("*_Motion_Plot.html"))
+
+    # Motion-only extraction CLI test still generates Motion Plot HTML (and skips Track Map)
     mot_only_out = tmp_path / "cli_mot_only"
     cli_mot = runner.invoke(
         cli_app,
@@ -280,11 +351,107 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
             "--no-heading",
             "--motion",
             "--minimal-csv",
+            "--cdn-html",
         ],
     )
     assert cli_mot.exit_code == 0, cli_mot.output
     assert not list(mot_only_out.glob("*_HDG_*.txt"))
+    assert not list(mot_only_out.glob("*_Track_Map.html"))
+    assert list(mot_only_out.glob("*_Motion_Plot.html"))
     assert len(list(mot_only_out.glob("*_MOT_*.txt"))) == 2
+
+
+def test_make_kmall_motion_plotly_figure_structure_and_stats(tmp_path: Path) -> None:
+    kmall_file = _write_synthetic_kmall(tmp_path / "motion_fig.kmall")
+    bundle = read_kmall_bundle(kmall_file, extract_svp=False, extract_position=False)
+    fig = make_kmall_motion_plotly_figure(
+        bundle.heading_series,
+        title="Motion QC",
+        system_model=bundle.installation.system_model,
+        source_name=kmall_file.name,
+        resample_1hz=True,
+    )
+    # 2 sensors * 3 channels (Roll, Pitch, Heave) Scattergl + 1 summary Table
+    scatter_traces = [t for t in fig.data if t.type == "scattergl"]
+    table_traces = [t for t in fig.data if t.type == "table"]
+    assert len(scatter_traces) == 6
+    assert len(table_traces) == 1
+    means_col = table_traces[0].cells.values[2]
+    assert "+1.200" in means_col
+    assert "-0.500" in means_col
+    assert "+0.050" in means_col
+
+    # Verify Primary / Secondary visibility toggle buttons
+    assert len(fig.layout.updatemenus) == 1
+    buttons = fig.layout.updatemenus[0].buttons
+    labels = [b.label for b in buttons]
+    assert labels == ["All Sensors", "Primary Only (ID 1)", "Secondary Only (ID 0)"]
+    assert buttons[0].args[0]["visible"] == [True] * 7
+    assert buttons[1].args[0]["visible"] == [
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert buttons[2].args[0]["visible"] == [
+        False,
+        False,
+        False,
+        True,
+        True,
+        True,
+        True,
+    ]
+
+
+def test_kmall_track_map_gap_splitting_null_filtering_and_xss() -> None:
+    df = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(
+                [
+                    "2026-09-05 01:00:00",
+                    "2026-09-05 01:00:05",
+                    "2026-09-05 01:00:10",  # null (0,0) -> skipped
+                    "2026-09-05 01:05:00",  # >60s gap -> new segment
+                    "2026-09-05 01:05:05",
+                ]
+            ),
+            "Lat": [54.10, 54.11, 0.0, 54.20, 54.21],
+            "Lon": [8.10, 8.11, 0.0, 8.20, 8.21],
+            "Easting": [441000.0, 441600.0, 0.0, 447000.0, 447600.0],
+            "Northing": [5995000.0, 5996000.0, 0.0, 6006000.0, 6007000.0],
+            "SOG": [2.5, 2.6, 0.0, 3.0, 3.1],
+            "COG": [45.0, 46.0, 0.0, 47.0, 48.0],
+        }
+    )
+    series = KmallSensorSeries(
+        sensor_id=1,
+        role="primary",
+        is_active=True,
+        label='PosMV"><script>alert(1)</script>',
+        data=df,
+    )
+    logs: list[tuple[str, str]] = []
+    html_doc, track_count = make_kmall_track_map_html(
+        {1: series},
+        title="Track </script><img src=x onerror=alert(2)>",
+        log=lambda lvl, msg: logs.append((lvl, msg)),
+    )
+    assert html_doc is not None
+    assert track_count == 1
+    assert "<script>alert(" not in html_doc
+    assert "<img src=x" not in html_doc
+    assert any(lvl == "warning" and "null/invalid" in msg for lvl, msg in logs)
+
+    data_match = re.search(r"const DATA = (\{.*?\});", html_doc)
+    assert data_match is not None
+    payload = json.loads(data_match.group(1))
+    assert len(payload["tracks"][0]["segments"]) == 2
+    assert len(payload["tracks"][0]["segments"][0]) == 2
+    assert len(payload["tracks"][0]["segments"][1]) == 2
 
 
 def test_direct_kmall_in_svp_dgnss_and_heading_tools(tmp_path: Path) -> None:
@@ -397,6 +564,24 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
     assert vals["extract_heading"] is True
     assert vals["extract_motion"] is True
     assert vals["resample_1hz"] is True
+    assert vals["save_map"] is True
+    assert vals["save_motion_html"] is True
+    assert vals["offline_html"] is True
+
+    dummy_motion_html = tmp_path / "demo_Motion_Plot.html"
+    dummy_motion_html.write_text("<html></html>", encoding="utf-8")
+    dummy_map_html = tmp_path / "demo_Track_Map.html"
+    dummy_map_html.write_text("<html></html>", encoding="utf-8")
+    win._on_run_succeeded(
+        ToolRunOutput(
+            output_folder=tmp_path,
+            summary="Done",
+            primary_html=dummy_motion_html,
+            primary_map=dummy_map_html,
+        )
+    )
+    assert win._btn_open_html.isEnabled() is True
+    assert win._btn_open_map.isEnabled() is True
 
     cmd = build_cli_command(
         "kmall_extractor",
@@ -409,12 +594,18 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
             "extract_motion": False,
             "resample_1hz": False,
             "export_full_metadata": True,
+            "save_map": False,
+            "save_motion_html": False,
+            "offline_html": False,
         },
     )
     assert "fgmg-survey kmall-extract" in cmd
     assert "--no-heading" in cmd
     assert "--no-motion" in cmd
     assert "--native-rate" in cmd
+    assert "--no-map" in cmd
+    assert "--no-motion-html" in cmd
+    assert "--cdn-html" in cmd
     win.close()
 
 
@@ -438,9 +629,12 @@ def test_real_em2040_kmall_extraction_and_svp_report(tmp_path: Path) -> None:
             input_path=REAL_KMALL_PATH,
             output_folder=tmp_path / "real_ext",
             resample_1hz=True,
+            offline_html=False,
         )
     )
     assert ext_res.svp_files and ext_res.position_files and ext_res.heading_files
+    assert ext_res.map_html_file is not None and ext_res.map_html_file.is_file()
+    assert ext_res.motion_html_file is not None and ext_res.motion_html_file.is_file()
 
     svp_res = run_svp_report(
         SvpReportConfig(

@@ -145,6 +145,13 @@ def svp_report_cmd(
         bool | None,
         typer.Option("--html/--no-html", help="Export interactive Plotly HTML report."),
     ] = None,
+    save_map: Annotated[
+        bool | None,
+        typer.Option(
+            "--map/--no-map",
+            help="Export interactive Leaflet + OpenSeaMap HTML of SVP cast locations.",
+        ),
+    ] = None,
     offline_html: Annotated[
         bool | None,
         typer.Option(
@@ -216,6 +223,7 @@ def svp_report_cmd(
         save_png=bool(_pick(png, "save_png", False)),
         save_csv=bool(_pick(csv, "save_csv", True)),
         save_html=bool(_pick(html, "save_html", True)),
+        save_map=bool(_pick(save_map, "save_map", True)),
         offline_html=bool(_pick(offline_html, "offline_html", True)),
         remove_zero_depth=bool(_pick(remove_zero_depth, "remove_zero_depth", True)),
         max_depth=float(resolved_max_depth) if resolved_max_depth is not None else None,
@@ -235,6 +243,8 @@ def svp_report_cmd(
         typer.echo(f"  PDFs ({len(result.pdf_files)}): {result.pdf_files[0]}")
     if result.html_files:
         typer.echo(f"  HTML ({len(result.html_files)}): {result.html_files[0]}")
+    if result.map_html_file:
+        typer.echo(f"  Map HTML: {result.map_html_file}")
     if result.csv_file:
         typer.echo(f"  CSV: {result.csv_file}")
     if result.png_files:
@@ -1279,6 +1289,27 @@ def kmall_extract_cmd(
             help="Also write full Lat/Lon/Height, Attitude, and CTD CSV files.",
         ),
     ] = True,
+    save_map: Annotated[
+        bool,
+        typer.Option(
+            "--map/--no-map",
+            help="Export interactive Leaflet HTML map of vessel navigation track(s).",
+        ),
+    ] = True,
+    motion_html: Annotated[
+        bool,
+        typer.Option(
+            "--motion-html/--no-motion-html",
+            help="Export interactive Plotly HTML time-series plot of Roll, Pitch, and Heave.",
+        ),
+    ] = True,
+    offline_html: Annotated[
+        bool,
+        typer.Option(
+            "--offline-html/--cdn-html",
+            help="Bundle Plotly.js inside Motion HTML (works offline) vs smaller CDN-linked HTML.",
+        ),
+    ] = True,
 ) -> None:
     """Extract SVP, Position, Heading, and Motion (Roll/Pitch/Heave) from Kongsberg .kmall file(s)."""
     base_dir = input_path.parent if input_path.is_file() else input_path
@@ -1293,6 +1324,9 @@ def kmall_extract_cmd(
         extract_motion=motion,
         resample_1hz=resample_1hz,
         export_full_metadata=full_metadata,
+        save_map=save_map,
+        save_motion_html=motion_html,
+        offline_html=offline_html,
     )
     try:
         result = run_kmall_extractor(config, log=_console_log)
@@ -1308,6 +1342,10 @@ def kmall_extract_cmd(
     typer.echo(f"  Position files: {len(result.position_files)}")
     typer.echo(f"  Heading files:  {len(result.heading_files)}")
     typer.echo(f"  Motion files:   {len(result.motion_files)}")
+    if result.map_html_file:
+        typer.echo(f"  Map HTML:       {result.map_html_file}")
+    if result.motion_html_file:
+        typer.echo(f"  Motion HTML:    {result.motion_html_file}")
     if result.summary_file:
         typer.echo(f"  Summary:        {result.summary_file}")
 

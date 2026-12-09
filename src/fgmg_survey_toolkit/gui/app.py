@@ -630,6 +630,10 @@ class MainWindow(QMainWindow):
         self._btn_open_html.setEnabled(False)
         self._btn_open_html.clicked.connect(self._open_primary_html)
 
+        self._btn_open_map = QPushButton("Open Map HTML", workspace)
+        self._btn_open_map.setEnabled(False)
+        self._btn_open_map.clicked.connect(self._open_primary_map)
+
         self._btn_copy_cli = QPushButton("Copy CLI Command", workspace)
         self._btn_copy_cli.setToolTip(
             "Copy the equivalent fgmg-survey CLI command for the current form to clipboard."
@@ -644,6 +648,7 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self._btn_open_folder)
         action_row.addWidget(self._btn_open_pdf)
         action_row.addWidget(self._btn_open_html)
+        action_row.addWidget(self._btn_open_map)
         action_row.addStretch(1)
         action_row.addWidget(self._btn_copy_cli)
         action_row.addWidget(self._btn_clear_log)
@@ -1047,6 +1052,9 @@ class MainWindow(QMainWindow):
             and out.primary_html is not None
             and out.primary_html.exists()
         )
+        self._btn_open_map.setEnabled(
+            out is not None and out.primary_map is not None and out.primary_map.exists()
+        )
 
     def _open_local_path(self, path: Path | None) -> None:
         if path is not None and path.exists():
@@ -1063,6 +1071,10 @@ class MainWindow(QMainWindow):
     def _open_primary_html(self) -> None:
         if self._last_output:
             self._open_local_path(self._last_output.primary_html)
+
+    def _open_primary_map(self) -> None:
+        if self._last_output:
+            self._open_local_path(self._last_output.primary_map)
 
 
 def main() -> int:

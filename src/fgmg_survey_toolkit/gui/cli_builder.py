@@ -70,6 +70,13 @@ def build_cli_command(
         _add_bool(parts, "--html", "--no-html", values.get("save_html"), default=True)
         _add_bool(
             parts,
+            "--map",
+            "--no-map",
+            values.get("save_map", True),
+            default=True,
+        )
+        _add_bool(
+            parts,
             "--offline-html",
             "--cdn-html",
             values.get("offline_html"),
@@ -337,6 +344,27 @@ def build_cli_command(
             "--full-csv",
             "--minimal-csv",
             values.get("export_full_metadata"),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--map",
+            "--no-map",
+            values.get("save_map", True),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--motion-html",
+            "--no-motion-html",
+            values.get("save_motion_html", True),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--offline-html",
+            "--cdn-html",
+            values.get("offline_html", True),
             default=True,
         )
 

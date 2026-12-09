@@ -2,18 +2,34 @@
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
+from fgmg_survey_toolkit.core.mapping import write_kmall_track_map_html
 from fgmg_survey_toolkit.core.models import LogCallback, ProgressCallback
 from fgmg_survey_toolkit.core.readers.kmall import (
     KmallInstallationInfo,
+    KmallSensorSeries,
     read_kmall_bundle,
 )
+from fgmg_survey_toolkit.core.reporting import COLOR_SV
+
+_MOTION_SENSOR_COLORS: tuple[str, ...] = (
+    COLOR_SV,
+    "#d97706",
+    "#0f766e",
+    "#7c3aed",
+    "#dc2626",
+)
+_MAX_MOTION_PLOT_POINTS = 250_000
 
 
 def _emit(log: LogCallback | None, level: str, message: str) -> None:
@@ -38,6 +54,9 @@ class KmallExtractorConfig:
     extract_motion: bool = True
     resample_1hz: bool = True
     export_full_metadata: bool = True
+    save_map: bool = True
+    save_motion_html: bool = True
+    offline_html: bool = True
 
 
 @dataclass(slots=True)
@@ -51,7 +70,252 @@ class KmallExtractorResult:
     position_files: list[Path] = field(default_factory=list)
     heading_files: list[Path] = field(default_factory=list)
     motion_files: list[Path] = field(default_factory=list)
+    map_html_file: Path | None = None
+    motion_html_file: Path | None = None
     summary_file: Path | None = None
+
+
+def make_kmall_motion_plotly_figure(
+    heading_series: dict[int, KmallSensorSeries],
+    *,
+    title: str = "KMALL Vessel Motion Time-Series",
+    system_model: str = "",
+    source_name: str = "",
+    resample_1hz: bool = True,
+    max_points_per_sensor: int = _MAX_MOTION_PLOT_POINTS,
+) -> go.Figure:
+    """Build a WebGL-accelerated interactive Plotly HTML figure of Roll, Pitch, and Heave."""
+    ordered = [
+        s
+        for s in sorted(
+            heading_series.values(),
+            key=lambda item: (0 if item.is_active else 1, item.sensor_id),
+        )
+        if not s.data.empty
+        and {"Datetime", "Roll", "Pitch", "Heave"}.issubset(s.data.columns)
+    ]
+    if not ordered:
+        raise ValueError(
+            "Cannot build motion plot with zero valid #SKM motion records."
+        )
+
+    rate_label = "1 Hz (UTC)" if resample_1hz else "Native sensor rate (UTC)"
+    sub_parts: list[str] = []
+    if system_model:
+        sub_parts.append(system_model)
+    if source_name:
+        sub_parts.append(f"Source: {source_name}")
+    sub_parts.append(f"{len(ordered)} motion sensor(s)")
+    sub_parts.append(rate_label)
+    subtitle = " | ".join(sub_parts)
+
+    fig = make_subplots(
+        rows=4,
+        cols=1,
+        shared_xaxes=True,
+        specs=[
+            [{"type": "table"}],
+            [{"type": "xy"}],
+            [{"type": "xy"}],
+            [{"type": "xy"}],
+        ],
+        row_heights=[0.20, 0.27, 0.27, 0.26],
+        vertical_spacing=0.06,
+        subplot_titles=(
+            "Motion Summary Statistics",
+            "Roll (°)",
+            "Pitch (°)",
+            "Heave (m)",
+        ),
+    )
+
+    channels: tuple[tuple[str, str, int], ...] = (
+        ("Roll", "°", 2),
+        ("Pitch", "°", 3),
+        ("Heave", "m", 4),
+    )
+
+    tbl_sensor: list[str] = []
+    tbl_channel: list[str] = []
+    tbl_mean: list[str] = []
+    tbl_sd: list[str] = []
+    tbl_rms: list[str] = []
+    tbl_min: list[str] = []
+    tbl_max: list[str] = []
+    tbl_p2p: list[str] = []
+    tbl_count: list[str] = []
+    sensor_trace_groups: list[tuple[str, list[int]]] = []
+
+    for idx, series in enumerate(ordered):
+        df = series.data
+        role = "Primary" if series.is_active else "Secondary"
+        sensor_name = f"{series.label} ({role}, ID {series.sensor_id})"
+        button_label = f"{role} Only (ID {series.sensor_id})"
+        color = _MOTION_SENSOR_COLORS[idx % len(_MOTION_SENSOR_COLORS)]
+        dash = "solid" if idx == 0 else "dash"
+
+        # Compute full-resolution summary statistics before any visual decimation
+        for col, unit, _row in channels:
+            vals = (
+                pd.to_numeric(df[col], errors="coerce").dropna().to_numpy(dtype=float)
+            )
+            vals = vals[np.isfinite(vals)]
+            if len(vals) == 0:
+                continue
+            mean_v = float(np.mean(vals))
+            sd_v = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+            rms_v = float(np.sqrt(np.mean(vals**2)))
+            min_v = float(np.min(vals))
+            max_v = float(np.max(vals))
+            p2p_v = max_v - min_v
+            tbl_sensor.append(sensor_name)
+            tbl_channel.append(f"{col} ({unit})")
+            tbl_mean.append(f"{mean_v:+.3f}")
+            tbl_sd.append(f"{sd_v:.3f}")
+            tbl_rms.append(f"{rms_v:.3f}")
+            tbl_min.append(f"{min_v:+.3f}")
+            tbl_max.append(f"{max_v:+.3f}")
+            tbl_p2p.append(f"{p2p_v:.3f}")
+            tbl_count.append(f"{len(vals):,}")
+
+        # Decimate only very large multi-hour high-rate datasets for responsive WebGL rendering
+        plot_df = df
+        if len(df) > max_points_per_sensor:
+            stride = max(1, math.ceil(len(df) / max_points_per_sensor))
+            idxs = list(range(0, len(df), stride))
+            if idxs[-1] != len(df) - 1:
+                idxs.append(len(df) - 1)
+            plot_df = df.iloc[idxs]
+
+        times = pd.to_datetime(plot_df["Datetime"])
+        trace_indices: list[int] = []
+        for col, unit, row_idx in channels:
+            trace_indices.append(len(fig.data))
+            fig.add_trace(
+                go.Scattergl(
+                    x=times,
+                    y=plot_df[col],
+                    mode="lines",
+                    name=sensor_name,
+                    legendgroup=sensor_name,
+                    showlegend=(row_idx == 2),
+                    line={
+                        "color": color,
+                        "width": 1.6 if idx == 0 else 1.3,
+                        "dash": dash,
+                    },
+                    hovertemplate=(
+                        f"{sensor_name}<br>{col}: %{{y:+.3f}} {unit}<extra></extra>"
+                    ),
+                ),
+                row=row_idx,
+                col=1,
+            )
+        sensor_trace_groups.append((button_label, trace_indices))
+
+    table_trace_idx = len(fig.data)
+    fig.add_trace(
+        go.Table(
+            header={
+                "values": [
+                    "Sensor",
+                    "Channel",
+                    "Mean",
+                    "SD (1σ)",
+                    "RMS",
+                    "Min",
+                    "Max",
+                    "Peak-to-Peak",
+                    "Epochs",
+                ],
+                "fill_color": COLOR_SV,
+                "font": {"color": "white", "size": 11},
+                "align": "center",
+            },
+            cells={
+                "values": [
+                    tbl_sensor,
+                    tbl_channel,
+                    tbl_mean,
+                    tbl_sd,
+                    tbl_rms,
+                    tbl_min,
+                    tbl_max,
+                    tbl_p2p,
+                    tbl_count,
+                ],
+                "fill_color": "#f8f9fa",
+                "font": {"size": 11},
+                "align": "center",
+            },
+        ),
+        row=1,
+        col=1,
+    )
+
+    for _col, _unit, row_idx in channels:
+        fig.add_hline(y=0.0, line_dash="dot", line_color="grey", row=row_idx, col=1)
+
+    fig.update_yaxes(title_text="Roll (°)", row=2, col=1)
+    fig.update_yaxes(title_text="Pitch (°)", row=3, col=1)
+    fig.update_yaxes(title_text="Heave (m)", row=4, col=1)
+    fig.update_xaxes(title_text="Time (UTC)", row=4, col=1)
+
+    updatemenus: list[dict[str, object]] = []
+    if len(sensor_trace_groups) > 1:
+        total_traces = len(fig.data)
+        buttons: list[dict[str, object]] = [
+            {
+                "label": "All Sensors",
+                "method": "restyle",
+                "args": [{"visible": [True] * total_traces}],
+            }
+        ]
+        for btn_label, trace_indices in sensor_trace_groups:
+            mask = [
+                (i in trace_indices) or (i == table_trace_idx)
+                for i in range(total_traces)
+            ]
+            buttons.append(
+                {
+                    "label": btn_label,
+                    "method": "restyle",
+                    "args": [{"visible": mask}],
+                }
+            )
+        updatemenus.append(
+            {
+                "type": "buttons",
+                "direction": "right",
+                "showactive": True,
+                "active": 0,
+                "buttons": buttons,
+                "x": 0.0,
+                "xanchor": "left",
+                "y": 1.045,
+                "yanchor": "bottom",
+                "bgcolor": "#f8fafc",
+                "bordercolor": "#cbd5e1",
+                "font": {"size": 11, "color": "#0f172a"},
+                "pad": {"r": 6, "t": 0, "b": 4},
+            }
+        )
+
+    fig.update_layout(
+        title={
+            "text": f"<b>{title}</b><br><sup>{subtitle}</sup>",
+            "x": 0.5,
+            "y": 0.985,
+            "yref": "container",
+        },
+        template="plotly_white",
+        hovermode="x unified",
+        height=1150,
+        margin={"t": 140 if updatemenus else 100, "b": 60, "l": 70, "r": 40},
+        updatemenus=updatemenus,
+        legend={"orientation": "h", "y": -0.04, "x": 0.0},
+    )
+    return fig
 
 
 def run_kmall_extractor(
@@ -287,6 +551,46 @@ def run_kmall_extractor(
                         result.heading_files.append(att_path)
                     else:
                         result.motion_files.append(att_path)
+
+    # 4. Interactive Vessel Navigation Track Map HTML (when position data is extracted)
+    if config.save_map and config.extract_position and bundle.position_series:
+        map_path = out_dir / f"{base_prefix}_Track_Map.html"
+        written_map = write_kmall_track_map_html(
+            bundle.position_series,
+            map_path,
+            svp_casts=bundle.svp_casts if config.extract_svp else None,
+            title=f"KMALL Navigation Track — {Path(config.input_path).name}",
+            system_model=bundle.installation.system_model,
+            source_name=Path(config.input_path).name,
+            files_scanned=len(bundle.source_files),
+            log=log,
+        )
+        if written_map is not None:
+            result.map_html_file = written_map
+            summary_lines.append(f"Track Map HTML: {written_map.name}")
+            _emit(log, "success", f"Saved vessel track map HTML: {written_map}")
+
+    # 5. Interactive Motion Time-Series HTML (Roll, Pitch, Heave)
+    if config.save_motion_html and config.extract_motion and bundle.heading_series:
+        has_motion_rows = any(not s.data.empty for s in bundle.heading_series.values())
+        if has_motion_rows:
+            motion_html_path = out_dir / f"{base_prefix}_Motion_Plot.html"
+            include_js: bool | str = True if config.offline_html else "cdn"
+            motion_fig = make_kmall_motion_plotly_figure(
+                bundle.heading_series,
+                title=f"KMALL Vessel Motion — {Path(config.input_path).name}",
+                system_model=bundle.installation.system_model,
+                source_name=Path(config.input_path).name,
+                resample_1hz=config.resample_1hz,
+            )
+            motion_fig.write_html(str(motion_html_path), include_plotlyjs=include_js)
+            result.motion_html_file = motion_html_path
+            summary_lines.append(f"Motion Plot HTML: {motion_html_path.name}")
+            _emit(
+                log,
+                "success",
+                f"Saved interactive motion plot HTML: {motion_html_path}",
+            )
 
     summary_path = out_dir / f"{base_prefix}_kmall_summary.txt"
     summary_path.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")

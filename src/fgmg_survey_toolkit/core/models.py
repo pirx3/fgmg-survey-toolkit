@@ -111,6 +111,7 @@ class SvpReportConfig:
     save_png: bool = False
     save_csv: bool = True
     save_html: bool = True
+    save_map: bool = True
     offline_html: bool = True
     remove_zero_depth: bool = True
     max_depth: float | None = None
@@ -128,6 +129,7 @@ class SvpReportConfig:
             "save_png": self.save_png,
             "save_csv": self.save_csv,
             "save_html": self.save_html,
+            "save_map": self.save_map,
             "offline_html": self.offline_html,
             "remove_zero_depth": self.remove_zero_depth,
             "max_depth": self.max_depth,
@@ -152,5 +154,6 @@ class SvpReportResult:
     pdf_files: list[Path] = field(default_factory=list)
     png_files: list[Path] = field(default_factory=list)
     html_files: list[Path] = field(default_factory=list)
+    map_html_file: Path | None = None
     csv_file: Path | None = None
     profiles: list[SvpProfile] = field(default_factory=list)

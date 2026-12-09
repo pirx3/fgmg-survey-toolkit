@@ -39,6 +39,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
             "save_png": True,
             "save_csv": True,
             "save_html": True,
+            "save_map": False,
             "offline_html": False,
             "remove_zero_depth": False,
             "max_depth": 120.5,
@@ -50,6 +51,7 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
     assert "--project-file" in tokens and str(proj) in tokens
     assert "--individual-pdfs" in tokens
     assert "--png" in tokens
+    assert "--no-map" in tokens
     assert "--cdn-html" in tokens
     assert "--keep-zero-depth" in tokens
     assert "--max-depth" in tokens and "120.5" in tokens

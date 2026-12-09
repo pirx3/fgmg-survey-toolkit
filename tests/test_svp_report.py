@@ -12,7 +12,22 @@ from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
 from fgmg_survey_toolkit.cli import app as cli_app
-from fgmg_survey_toolkit.core.models import OperationCancelledError, SvpReportConfig
+from fgmg_survey_toolkit.core.mapping import (
+    EMODNET_WMS_URL,
+    ESRI_OCEAN_TILE_URL,
+    ESRI_STREET_TILE_URL,
+    GEBCO_WMS_URL,
+    OPENSEAMAP_TILE_URL,
+    build_svp_marker_popup_html,
+    make_svp_map_html,
+    validate_map_coordinate,
+)
+from fgmg_survey_toolkit.core.models import (
+    OperationCancelledError,
+    SvpProfile,
+    SvpReportConfig,
+    SvpStats,
+)
 from fgmg_survey_toolkit.core.project import ProjectConfig
 from fgmg_survey_toolkit.core.readers import (
     decimal_degrees_to_ddm,
@@ -26,6 +41,7 @@ from fgmg_survey_toolkit.core.tools.svp_report import (
     run_svp_report,
 )
 from fgmg_survey_toolkit.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.tool_specs import ToolRunOutput
 
 REAL_UNB_DIR = Path("/home/paul/Developer/QGIS-Processing-Scripts/test-data/svp/unb")
 REAL_LOGO_PATH = Path("/home/paul/Developer/Dataplotter/resources/fugro_logo.png")
@@ -205,6 +221,8 @@ def test_run_svp_report_batch_and_cancellation(tmp_path: Path) -> None:
     assert len(result.png_files) == 4
     assert result.csv_file is not None and result.csv_file.exists()
     assert len(result.html_files) == 1
+    assert result.map_html_file is not None and result.map_html_file.exists()
+    assert result.map_html_file.name.endswith("_SVP_Map.html")
 
     # When individual_pdfs=True, combined PDF and combined HTML MUST still be
     # created and placed first (index 0) so GUI "Open PDF" / "Open HTML" opens them.
@@ -279,6 +297,8 @@ def test_cli_svp_report_with_project_file_and_preset(tmp_path: Path) -> None:
     out_dir = tmp_path / "cli_proj_out"
     assert list(out_dir.glob("*_SVP_Report.pdf"))
     assert list(out_dir.glob("*_SVP_Report.html"))
+    assert list(out_dir.glob("*_SVP_Map.html"))
+    assert "Map HTML:" in res.output
     csv_files = list(out_dir.glob("*_SVP_Statistics.csv"))
     assert len(csv_files) == 1
     csv_content = csv_files[0].read_text(encoding="utf-8")
@@ -301,9 +321,11 @@ def test_cli_svp_report_with_project_file_and_preset(tmp_path: Path) -> None:
             str(out_dir2),
             "--preset",
             str(preset_file),
+            "--no-map",
         ],
     )
     assert res2.exit_code == 0, res2.output
+    assert not list(out_dir2.glob("*_SVP_Map.html"))
 
 
 @pytest.mark.skipif(
@@ -338,12 +360,26 @@ def test_pyside6_mainwindow_headless(qapp: QApplication, tmp_path: Path) -> None
     values = window.current_form.get_values()
     assert values["vessel"] == "Arctic"
     assert values["save_html"] is True
+    assert values["save_map"] is True
+    assert window._btn_open_map.isEnabled() is False
+
+    dummy_map = tmp_path / "demo_SVP_Map.html"
+    dummy_map.write_text("<html></html>", encoding="utf-8")
+    window._on_run_succeeded(
+        ToolRunOutput(
+            output_folder=tmp_path,
+            summary="Done",
+            primary_map=dummy_map,
+        )
+    )
+    assert window._btn_open_map.isEnabled() is True
 
     window.current_form.set_values(
         {
             "vessel": "Polaris",
             "project_name": "GUI Test",
             "save_png": True,
+            "save_map": False,
         }
     )
     window.current_form.save_settings()
@@ -351,5 +387,170 @@ def test_pyside6_mainwindow_headless(qapp: QApplication, tmp_path: Path) -> None
     assert updated["vessel"] == "Polaris"
     assert updated["project_name"] == "GUI Test"
     assert updated["save_png"] is True
+    assert updated["save_map"] is False
 
     window.close()
+
+
+def test_svp_map_html_layers_popups_sparklines_and_links(tmp_path: Path) -> None:
+    in_dir = tmp_path / "casts"
+    in_dir.mkdir()
+    (in_dir / "001_Cast_CTD-101.unb").write_text(SAMPLE_UNB, encoding="utf-8")
+    (in_dir / "002_Cast.asvp").write_text(SAMPLE_ASVP, encoding="utf-8")
+
+    out_dir = tmp_path / "out_map"
+    config = SvpReportConfig(
+        input_path=in_dir,
+        output_folder=out_dir,
+        vessel="Arctic",
+        project_name="North Sea Survey",
+        client_name="Fugro",
+        individual_pdfs=True,
+        save_png=True,
+        save_csv=False,
+        save_html=True,
+        save_map=True,
+        offline_html=False,
+    )
+    result = run_svp_report(config)
+    assert result.map_html_file is not None and result.map_html_file.exists()
+
+    html_text = result.map_html_file.read_text(encoding="utf-8")
+    assert ESRI_OCEAN_TILE_URL in html_text
+    assert ESRI_STREET_TILE_URL in html_text
+    assert EMODNET_WMS_URL in html_text
+    assert GEBCO_WMS_URL in html_text
+    assert OPENSEAMAP_TILE_URL in html_text
+    assert "layers: [esriImageryLayer, openseamapLayer]" in html_text
+    assert "tile.openstreetmap.org" not in html_text
+    assert "basemaps.cartocdn.com" not in html_text
+    assert "leaflet.js" in html_text
+    assert "OpenSeaMap Seamarks" in html_text
+    assert "Cast Sequence Track" in html_text
+    assert "North Sea Survey" in html_text
+
+    # Decode embedded JSON payload and verify popup annotations, sparklines, and links
+    import re
+
+    casts_match = re.search(r"const CASTS = (\[.*?\]);", html_text)
+    assert casts_match is not None
+    casts_data = json.loads(casts_match.group(1))
+    assert len(casts_data) == 2
+    cast1 = next(c for c in casts_data if c["filename"] == "001_Cast_CTD-101.unb")
+    popup1 = cast1["popup_html"]
+    assert "svp-sparkline" in popup1
+    assert "<polyline" in popup1
+    assert "54° 30.000&#x27; N" in popup1
+    assert "001_Cast_CTD-101.html" in popup1
+    assert "001_Cast_CTD-101.pdf" in popup1
+    assert "001_Cast_CTD-101.png" in popup1
+
+
+def test_svp_map_skips_null_and_invalid_positions_with_warnings(
+    tmp_path: Path,
+) -> None:
+    assert validate_map_coordinate(54.5, 8.25)[0] is True
+    assert validate_map_coordinate(0.0, 0.0)[0] is False
+    assert validate_map_coordinate(None, 8.25)[0] is False
+    assert validate_map_coordinate(float("nan"), 8.25)[0] is False
+    assert validate_map_coordinate(95.0, 8.25)[0] is False
+
+    valid_file = tmp_path / "001_Valid.asvp"
+    valid_file.write_text(SAMPLE_ASVP, encoding="utf-8")
+    null_file = tmp_path / "002_NullIsland.asvp"
+    null_file.write_text(
+        "( SoundVelocity 1.0 0 20250721120000 0.0 0.0 100 0 0 )\n"
+        "2.0 1500.0\n"
+        "10.0 1501.0\n",
+        encoding="utf-8",
+    )
+
+    valid_prof = read_svp_file(valid_file)
+    null_prof = read_svp_file(null_file)
+    missing_prof = SvpProfile(
+        source_path=tmp_path / "003_Missing.unb",
+        data=valid_prof.data.copy(),
+        stats=SvpStats(
+            filename="003_Missing.unb",
+            svp_number=3,
+            probe_type=None,
+            date="21/07/2025",
+            time="12:00",
+            lat=None,
+            lon=None,
+            count_samples=3,
+            min_depth=5.0,
+            max_depth=30.0,
+            min_sv=1500.0,
+            max_sv=1503.0,
+            mean_sv=1501.5,
+            surface_sv=1500.2,
+            bottom_sv=1503.1,
+        ),
+    )
+
+    logs: list[tuple[str, str]] = []
+    html_doc, plotted, skipped = make_svp_map_html(
+        [valid_prof, null_prof, missing_prof],
+        log=lambda lvl, msg: logs.append((lvl, msg)),
+    )
+    assert html_doc is not None
+    assert plotted == 1
+    assert skipped == 2
+    assert "002_NullIsland.asvp" not in html_doc
+    assert "003_Missing.unb" not in html_doc
+    warn_msgs = [msg for lvl, msg in logs if lvl == "warning"]
+    assert any("002_NullIsland.asvp" in m and "0.0, 0.0" in m for m in warn_msgs)
+    assert any("003_Missing.unb" in m and "missing" in m for m in warn_msgs)
+
+    # All-null batch: report succeeds, map HTML is skipped cleanly with warning
+    null_dir = tmp_path / "all_null"
+    null_dir.mkdir()
+    (null_dir / "002_NullIsland.asvp").write_text(
+        null_file.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    out_null = tmp_path / "out_null"
+    null_logs: list[tuple[str, str]] = []
+    res_null = run_svp_report(
+        SvpReportConfig(
+            input_path=null_dir,
+            output_folder=out_null,
+            save_html=False,
+            save_csv=False,
+            save_map=True,
+        ),
+        log=lambda lvl, msg: null_logs.append((lvl, msg)),
+    )
+    assert res_null.processed_count == 1
+    assert res_null.map_html_file is None
+    assert not list(out_null.glob("*_SVP_Map.html"))
+    assert any(
+        lvl == "warning" and "skipping map" in msg.lower() for lvl, msg in null_logs
+    )
+
+
+def test_svp_map_escapes_xss_in_popups_and_json(tmp_path: Path) -> None:
+    svp_file = tmp_path / "001_Safe.unb"
+    svp_file.write_text(SAMPLE_UNB, encoding="utf-8")
+    prof = read_svp_file(
+        svp_file,
+        vessel_name='Arctic"><script>alert(1)</script>',
+        project_name="</script><img src=x onerror=alert(2)>",
+        client_name="Client & Co",
+    )
+    prof.stats.filename = '001_"<img src=x onerror=alert(3)>.unb'
+
+    popup = build_svp_marker_popup_html(prof)
+    assert "<script>" not in popup
+    assert "<img " not in popup
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in popup
+    assert "Client &amp; Co" in popup
+
+    html_doc, plotted, _ = make_svp_map_html(
+        [prof],
+        title='SVP </script><script>alert("x")</script>',
+    )
+    assert html_doc is not None
+    assert plotted == 1
+    assert "<script>alert(" not in html_doc
+    assert "<img src=x" not in html_doc
