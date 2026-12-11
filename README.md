@@ -2,7 +2,7 @@
 
 QGIS-independent native desktop GUI (**PySide6-Essentials**) and batch CLI (**Typer**) for hydrographic QC, calibration verification, Kongsberg `.kmall` extraction & reporting, with shared **TOML project configuration** files.
 
-## Features (All 7 Tools Ready + Portable Windows Packaging)
+## Features (All 8 Tools Ready + Portable Windows Packaging)
 
 - **TOML Project Management** (`*.toml`) — shared vessel, project, client, location, logos (portable relative paths), leap seconds, time systems, installed GNSS/Heading sensors, and named antenna baselines (`+0.556°`, `-89.833°`, etc.), auto-restored on GUI restart with a **Recent ▾** dropdown and reusable via `--project-file` in CLI.
 - **Setup TXT Importer** — converts legacy mobilization `*_Setup.txt` notes into a `.toml` project config in one click (GUI) or one command (`fgmg-survey project import-setup`).
@@ -12,8 +12,9 @@ QGIS-independent native desktop GUI (**PySide6-Essentials**) and batch CLI (**Ty
 - **DGNSS Verification** (`dgnss-verify`) — unified static/dynamic verification with optional marginal histograms (`--histogram`), supporting NRCAN `.pos`, Inertial Explorer, POS MV, and Qinsy `.txt`, generating A4 PDF, PNG, CSV, and WebGL-accelerated interactive HTML.
 - **Heading Verification** (`heading-verify`) — dual-antenna GNSS PPP True Heading vs Observed Gyro/Heading with `pyproj` meridian convergence, circular stats, and automatic baseline heading adjustment lookup from TOML projects (`--baseline`).
 - **System Comparison** (`system-compare`) — compares any two delimited ASCII/CSV time-series files (auto-detected delimiter, configurable header/data rows & column indices, offsets, UTC/GPS alignment, outlier filter, A4 PDF/PNG, CSV, and WebGL HTML).
+- **Time-Series QC** (`timeseries-qc`) — quick interactive Data QC for any delimited ASCII/CSV time-series file with live multi-column selection, auto-detected datetime/delimiter, Stacked or Overlay WebGL Plotly HTML plots, formatted basic statistics table, Mean / ±1σ / ±2σ bands, custom Lower/Upper accuracy limits, red exceedance highlighting & % in-spec, time-gap line breaks, optional rolling mean, distribution histograms, and statistics CSV export.
 - **Weather Plots** (`weather-plots`) — BOL-Weather `.xlsx` (`openpyxl`) wind roses, corrected 16-sector Wind Force Shares, Sea State (Douglas), Air Temperature/Pressure, and Wind Speed (kn) exported as combined PDF, PNGs, CSV, and interactive HTML dashboard.
-- **Kongsberg KMALL Reader & Extractor** (`kmall-extract`) — fast seek-based binary `.kmall` parser extracting `#SVP` (`.asvp`/CTD), Primary/Secondary `#SPO` Position (Qinsy-ready UTM + Lat/Lon CSV), Primary/Secondary `#SKM` Heading/Attitude (1 Hz interpolated or native rate), an interactive **Leaflet vessel navigation track map HTML** (`--map/--no-map`), and an interactive **WebGL Plotly Motion HTML plot** of Roll, Pitch, and Heave (`--motion-html/--no-motion-html`), plus direct `.kmall` input in SVP Report, SVP Comparison, DGNSS Verification, and Heading Verification. See [docs/KMALL.md](docs/KMALL.md).
+- **Kongsberg KMALL Reader & Extractor** (`kmall-extract`) — fast seek-based binary `.kmall` parser extracting `#SVP` (`.asvp`/CTD), Primary/Secondary `#SPO` Position (Qinsy-ready UTM + Lat/Lon CSV), Primary/Secondary `#SKM` Heading/Attitude (1 Hz interpolated or native rate), **MBS `#IOP` Runtime Parameters** grouped by ping/UTC intervals (HTML + Markdown, `--runtime/--no-runtime`), an interactive **Leaflet vessel navigation track map HTML** (`--map/--no-map`), and an interactive **WebGL Plotly Motion HTML plot** of Roll, Pitch, and Heave (`--motion-html/--no-motion-html`), plus direct `.kmall` input in SVP Report, SVP Comparison, DGNSS Verification, and Heading Verification. See [docs/KMALL.md](docs/KMALL.md).
 
 ## Quick Start
 

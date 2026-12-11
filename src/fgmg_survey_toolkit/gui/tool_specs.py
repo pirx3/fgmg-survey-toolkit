@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -39,6 +40,11 @@ from fgmg_survey_toolkit.core.tools.system_comparison import (
     SystemComparisonConfig,
     run_system_comparison,
 )
+from fgmg_survey_toolkit.core.tools.timeseries_qc import (
+    LayoutMode,
+    TimeSeriesQcConfig,
+    run_timeseries_qc,
+)
 from fgmg_survey_toolkit.core.tools.weather_plots import (
     WeatherPlotsConfig,
     run_weather_plots,
@@ -52,8 +58,11 @@ ParamKind = Literal[
     "enum",
     "int",
     "float",
+    "optional_float",
     "bool",
     "datetime",
+    "column_select",
+    "column_multi_select",
 ]
 
 
@@ -77,6 +86,7 @@ class ParamSpec:
     persist: bool = True
     project_choices: Literal["gnss_systems", "hdg_systems", "baselines"] | None = None
     baseline_target: str | None = None
+    source_file_param: str | None = None
 
 
 @dataclass(slots=True)
@@ -88,6 +98,7 @@ class ToolRunOutput:
     primary_pdf: Path | None = None
     primary_html: Path | None = None
     primary_map: Path | None = None
+    primary_runtime_html: Path | None = None
     primary_csv: Path | None = None
 
 
@@ -1841,6 +1852,7 @@ def _run_kmall_extractor_tool(
         extract_position=bool(values.get("extract_position", True)),
         extract_heading=bool(values.get("extract_heading", True)),
         extract_motion=bool(values.get("extract_motion", True)),
+        extract_runtime=bool(values.get("extract_runtime", True)),
         resample_1hz=bool(values.get("resample_1hz", True)),
         export_full_metadata=bool(values.get("export_full_metadata", True)),
         save_map=bool(values.get("save_map", True)),
@@ -1858,10 +1870,16 @@ def _run_kmall_extractor_tool(
         summary=(
             f"Scanned {result.files_scanned} KMALL file(s) → "
             f"{len(result.svp_files)} SVP, {len(result.position_files)} position, "
-            f"{len(result.heading_files)} heading, {len(result.motion_files)} motion file(s)."
+            f"{len(result.heading_files)} heading, {len(result.motion_files)} motion file(s)"
+            + (
+                ", runtime params HTML/MD."
+                if result.runtime_html_file is not None
+                else "."
+            )
         ),
-        primary_html=result.motion_html_file,
+        primary_html=result.motion_html_file or result.runtime_html_file,
         primary_map=result.map_html_file,
+        primary_runtime_html=result.runtime_html_file,
         primary_csv=result.summary_file,
     )
 
@@ -1921,6 +1939,13 @@ KMALL_EXTRACTOR_TOOL = ToolSpec(
             help_text="Extracts #SKM sensors to ASCII .txt (Datetime, Roll, Pitch, Heave) for motion QC / System Comparison.",
         ),
         ParamSpec(
+            name="extract_runtime",
+            label="Extract MBS Runtime Parameters (HTML + Markdown)",
+            kind="bool",
+            default=True,
+            help_text="Extracts Kongsberg #IOP runtime parameters grouped by ping/time intervals into HTML and Markdown tables.",
+        ),
+        ParamSpec(
             name="resample_1hz",
             label="Resample Position, Heading & Motion to 1 Hz",
             kind="bool",
@@ -1962,12 +1987,335 @@ KMALL_EXTRACTOR_TOOL = ToolSpec(
     project_exclude=frozenset({"input_path", "output_folder"}),
 )
 
+
+def _opt_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    text = str(raw).strip().replace(",", ".")
+    if not text:
+        return None
+    return float(text)
+
+
+def _run_timeseries_qc_tool(
+    values: dict[str, Any],
+    log: LogCallback,
+    progress: ProgressCallback,
+    cancel_event: threading.Event,
+) -> ToolRunOutput:
+    input_path = _opt_path(values.get("input_path"))
+    output_folder = _opt_path(values.get("output_folder"))
+    if input_path is None:
+        raise ValueError("Please select an input ASCII/CSV time-series file.")
+    if output_folder is None:
+        raise ValueError("Please select an output folder.")
+
+    raw_cols = values.get("data_columns")
+    if isinstance(raw_cols, (list, tuple)):
+        data_columns = tuple(str(c).strip() for c in raw_cols if str(c).strip())
+    elif isinstance(raw_cols, str) and raw_cols.strip():
+        data_columns = tuple(c.strip() for c in raw_cols.split(",") if c.strip())
+    else:
+        data_columns = ()
+
+    raw_dt = str(values.get("datetime_column") or "").strip()
+    if raw_dt.lower() in {"auto", "auto-detect"}:
+        raw_dt = ""
+
+    raw_layout = str(values.get("layout_mode") or "Stacked").strip()
+    layout_mode: LayoutMode = (
+        "Overlay" if raw_layout.lower() == "overlay" else "Stacked"
+    )
+
+    raw_start = values.get("start_time")
+    raw_end = values.get("end_time")
+    start_dt = (
+        datetime.fromisoformat(str(raw_start))
+        if raw_start and str(raw_start).strip()
+        else None
+    )
+    end_dt = (
+        datetime.fromisoformat(str(raw_end))
+        if raw_end and str(raw_end).strip()
+        else None
+    )
+
+    raw_header_row = values.get("header_row")
+    header_row = 1 if raw_header_row is None else int(raw_header_row)
+    config = TimeSeriesQcConfig(
+        input_path=input_path,
+        output_folder=output_folder,
+        datetime_column=raw_dt,
+        data_columns=data_columns,
+        layout_mode=layout_mode,
+        show_mean=bool(values.get("show_mean", True)),
+        show_1sigma=bool(values.get("show_1sigma", True)),
+        show_2sigma=bool(values.get("show_2sigma", True)),
+        lower_limit=_opt_float(values.get("lower_limit")),
+        upper_limit=_opt_float(values.get("upper_limit")),
+        highlight_exceedances=bool(values.get("highlight_exceedances", True)),
+        break_gaps=bool(values.get("break_gaps", True)),
+        rolling_window=int(values.get("rolling_window") or 0),
+        include_histogram=bool(values.get("include_histogram", False)),
+        save_csv=bool(values.get("save_csv", True)),
+        offline_html=bool(values.get("offline_html", True)),
+        header_row=header_row,
+        value_start_row=int(values.get("value_start_row") or 2),
+        separator=str(values.get("separator") or ""),
+        start_time=start_dt,
+        end_time=end_dt,
+        title=str(values.get("title") or ""),
+        vessel=str(values.get("vessel") or ""),
+        project_name=str(values.get("project_name") or ""),
+        client_name=str(values.get("client_name") or ""),
+    )
+
+    result = run_timeseries_qc(
+        config,
+        log=log,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
+    col_names = ", ".join(st.column for st in result.column_stats)
+    return ToolRunOutput(
+        output_folder=result.output_folder,
+        summary=(
+            f"QC plotted {len(result.column_stats)} column(s) ({col_names}) — "
+            f"{result.row_count:,} rows @ {result.frequency.frequency_hz:.2f} Hz."
+        ),
+        primary_html=result.html_file,
+        primary_csv=result.csv_file,
+    )
+
+
+TIMESERIES_QC_TOOL = ToolSpec(
+    tool_id="timeseries_qc",
+    name="Time-Series QC",
+    category="General QC",
+    description=(
+        "Quick interactive Data QC for any delimited ASCII/CSV time-series file: "
+        "auto-detects headers and datetime column, plots one or multiple selected columns "
+        "with basic statistics, ±1σ/±2σ bands, custom upper/lower accuracy limits, exceedance "
+        "highlighting, time-gap breaks, rolling mean, and optional distribution histograms."
+    ),
+    params=(
+        ParamSpec(
+            name="input_path",
+            label="Input ASCII / CSV File",
+            kind="file",
+            required=True,
+            file_filter="ASCII / CSV Files (*.csv *.txt *.log *.dat);;All Files (*)",
+            placeholder="Select or drop any delimited ASCII / CSV time-series file...",
+            help_text="Auto-detects delimiter (comma, tab, semicolon, whitespace) and loads column headers.",
+        ),
+        ParamSpec(
+            name="output_folder",
+            label="Output Folder",
+            kind="folder",
+            required=True,
+            placeholder="Select folder for interactive HTML plot and optional CSV...",
+        ),
+        ParamSpec(
+            name="datetime_column",
+            label="Datetime Column",
+            kind="column_select",
+            default="Auto-detect",
+            source_file_param="input_path",
+            persist=False,
+            help_text="Auto-detected from the input file header; override if needed.",
+        ),
+        ParamSpec(
+            name="data_columns",
+            label="Data Columns to Plot",
+            kind="column_multi_select",
+            default=(),
+            source_file_param="input_path",
+            persist=False,
+            help_text="Select one or multiple numeric columns to plot (leave all unchecked to plot all numeric columns).",
+        ),
+        ParamSpec(
+            name="layout_mode",
+            label="Multi-Column Layout",
+            kind="enum",
+            default="Stacked",
+            choices=("Stacked", "Overlay"),
+            help_text="Stacked = synchronized subplot per column (best for mixed units); Overlay = single combined plot.",
+        ),
+        ParamSpec(
+            name="show_1sigma",
+            label="Show ±1σ Limits",
+            kind="bool",
+            default=True,
+        ),
+        ParamSpec(
+            name="show_2sigma",
+            label="Show ±2σ Limits (95%)",
+            kind="bool",
+            default=True,
+        ),
+        ParamSpec(
+            name="lower_limit",
+            label="Lower Accuracy Limit (blank = off)",
+            kind="optional_float",
+            default=None,
+            placeholder="Blank = off (e.g. -0.05)",
+            help_text="Optional horizontal lower specification/accuracy line (supports 0.0 and negative values).",
+        ),
+        ParamSpec(
+            name="upper_limit",
+            label="Upper Accuracy Limit (blank = off)",
+            kind="optional_float",
+            default=None,
+            placeholder="Blank = off (e.g. 0.05)",
+            help_text="Optional horizontal upper specification/accuracy line.",
+        ),
+        ParamSpec(
+            name="highlight_exceedances",
+            label="Highlight Out-of-Limit Points",
+            kind="bool",
+            default=True,
+            help_text="Marks samples outside active user limits (or ±2σ / ±1σ) in red and reports % in-spec.",
+        ),
+        ParamSpec(
+            name="include_histogram",
+            label="Include Distribution Histograms",
+            kind="bool",
+            default=False,
+            help_text="Adds side-by-side (Stacked) or bottom (Overlay) value distribution histograms.",
+        ),
+        ParamSpec(
+            name="rolling_window",
+            label="Rolling Mean Window (samples, 0 = off)",
+            kind="int",
+            default=0,
+            min_value=0,
+            max_value=10000,
+            help_text="Centered moving-average window size to reveal slow drift beneath noise (0 disables).",
+        ),
+        ParamSpec(
+            name="save_csv",
+            label="Export Statistics CSV",
+            kind="bool",
+            default=True,
+        ),
+        # Advanced options
+        ParamSpec(
+            name="show_mean",
+            label="Show Mean Line",
+            kind="bool",
+            default=True,
+            advanced=True,
+        ),
+        ParamSpec(
+            name="break_gaps",
+            label="Break Lines Across Time Gaps (> 5× median dt)",
+            kind="bool",
+            default=True,
+            advanced=True,
+        ),
+        ParamSpec(
+            name="header_row",
+            label="Header Row (1-based, 0 = none)",
+            kind="int",
+            default=1,
+            min_value=0,
+            max_value=500,
+            advanced=True,
+        ),
+        ParamSpec(
+            name="value_start_row",
+            label="Data Start Row (1-based)",
+            kind="int",
+            default=2,
+            min_value=1,
+            max_value=500,
+            advanced=True,
+        ),
+        ParamSpec(
+            name="separator",
+            label="Delimiter Override (blank = auto)",
+            kind="str",
+            default="",
+            placeholder="Auto-detect (or ',', ';', '\\t', 'space')",
+            advanced=True,
+        ),
+        ParamSpec(
+            name="start_time",
+            label="Filter Start Time (UTC)",
+            kind="datetime",
+            default=None,
+            advanced=True,
+            persist=False,
+        ),
+        ParamSpec(
+            name="end_time",
+            label="Filter End Time (UTC)",
+            kind="datetime",
+            default=None,
+            advanced=True,
+            persist=False,
+        ),
+        ParamSpec(
+            name="title",
+            label="Plot Title (blank = auto)",
+            kind="str",
+            default="",
+            placeholder="Default: Time-Series Data QC — <filename>",
+            advanced=True,
+        ),
+        ParamSpec(
+            name="vessel",
+            label="Vessel",
+            kind="enum",
+            default=VESSEL_LIST[0],
+            choices=VESSEL_LIST,
+            advanced=True,
+        ),
+        ParamSpec(
+            name="project_name",
+            label="Project Name",
+            kind="str",
+            default="",
+            advanced=True,
+        ),
+        ParamSpec(
+            name="client_name",
+            label="Client Name",
+            kind="str",
+            default="",
+            advanced=True,
+        ),
+        ParamSpec(
+            name="offline_html",
+            label="Offline Self-Contained HTML",
+            kind="bool",
+            default=True,
+            advanced=True,
+        ),
+    ),
+    runner=_run_timeseries_qc_tool,
+    project_exclude=frozenset(
+        {
+            "input_path",
+            "output_folder",
+            "datetime_column",
+            "data_columns",
+            "start_time",
+            "end_time",
+            "vessel",
+            "project_name",
+            "client_name",
+        }
+    ),
+)
+
 REGISTERED_TOOLS: tuple[ToolSpec, ...] = (
     SVP_REPORT_TOOL,
     SVP_COMPARISON_TOOL,
     DGNSS_VERIFICATION_TOOL,
     HEADING_VERIFICATION_TOOL,
     SYSTEM_COMPARISON_TOOL,
+    TIMESERIES_QC_TOOL,
     WEATHER_PLOTS_TOOL,
     KMALL_EXTRACTOR_TOOL,
 )

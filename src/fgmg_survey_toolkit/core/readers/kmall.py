@@ -155,6 +155,41 @@ class KmallSensorSeries:
 
 
 @dataclass(slots=True)
+class KmallRuntimeInterval:
+    """One continuous ping/time interval with a constant set of MBS `#IOP` parameters."""
+
+    interval_index: int
+    start_utc: datetime
+    end_utc: datetime
+    first_ping: int | None
+    last_ping: int | None
+    ping_count: int
+    source_files: list[str]
+    params: dict[str, str]
+    changed_from_prev: dict[str, tuple[str | None, str | None]] = field(
+        default_factory=dict
+    )
+    raw_iop_count: int = 1
+
+
+@dataclass(slots=True)
+class KmallRuntimeSummary:
+    """Aggregated Kongsberg `#IOP` runtime parameter timeline across one or more KMALL files."""
+
+    intervals: list[KmallRuntimeInterval]
+    all_param_keys: list[str]
+    constant_params: dict[str, str]
+    changing_param_keys: list[str]
+    total_iop_packets: int
+    total_pings: int
+    first_ping: int | None
+    last_ping: int | None
+    start_utc: datetime | None
+    end_utc: datetime | None
+    collapsed_zero_ping_states: int = 0
+
+
+@dataclass(slots=True)
 class KmallExtractionBundle:
     """Complete extracted sensor datasets from one or more KMALL files."""
 
@@ -163,6 +198,7 @@ class KmallExtractionBundle:
     svp_casts: list[KmallSvpCast] = field(default_factory=list)
     position_series: dict[int, KmallSensorSeries] = field(default_factory=dict)
     heading_series: dict[int, KmallSensorSeries] = field(default_factory=dict)
+    runtime_summary: KmallRuntimeSummary | None = None
 
 
 def discover_kmall_files(input_path: Path) -> list[Path]:
@@ -226,6 +262,164 @@ def _parse_semicolon_kv(raw: str) -> dict[str, str]:
             k, v = token.split("=", 1)
             out[k.strip()] = v.strip()
     return out
+
+
+def parse_iop_text(text: str) -> dict[str, str]:
+    """Parse Kongsberg `#IOP` runtime parameter text into ordered `Section / Key -> Value` pairs."""
+    section = ""
+    params: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            section = ""
+            continue
+        if ":" in line:
+            key, val = line.split(":", 1)
+            key_clean = key.strip()
+            val_clean = val.strip()
+            if not key_clean:
+                continue
+            full_key = f"{section} / {key_clean}" if section else key_clean
+            params[full_key] = val_clean
+        else:
+            section = line
+    return params
+
+
+@dataclass(slots=True)
+class _RawRuntimeSegment:
+    params: dict[str, str]
+    start_utc: datetime
+    end_utc: datetime
+    first_ping: int | None = None
+    last_ping: int | None = None
+    ping_count: int = 0
+    source_files: list[str] = field(default_factory=list)
+    raw_iop_count: int = 1
+
+
+def _build_runtime_summary(
+    raw_segments: list[_RawRuntimeSegment],
+    *,
+    total_iop_packets: int,
+) -> KmallRuntimeSummary | None:
+    """Collapse zero-ping transient `#IOP` bursts, merge identical states, and compute diffs."""
+    if not raw_segments:
+        return None
+
+    total_pings = sum(seg.ping_count for seg in raw_segments)
+    collapsed_zero_ping = 0
+
+    if total_pings > 0:
+        effective: list[_RawRuntimeSegment] = []
+        pending_iop_count = 0
+        for seg in raw_segments:
+            if seg.ping_count == 0:
+                collapsed_zero_ping += 1
+                pending_iop_count += seg.raw_iop_count
+                continue
+            seg_copy = _RawRuntimeSegment(
+                params=seg.params,
+                start_utc=seg.start_utc,
+                end_utc=seg.end_utc,
+                first_ping=seg.first_ping,
+                last_ping=seg.last_ping,
+                ping_count=seg.ping_count,
+                source_files=list(seg.source_files),
+                raw_iop_count=seg.raw_iop_count + pending_iop_count,
+            )
+            pending_iop_count = 0
+            if effective and effective[-1].params == seg_copy.params:
+                prev = effective[-1]
+                prev.end_utc = max(prev.end_utc, seg_copy.end_utc)
+                if prev.first_ping is None:
+                    prev.first_ping = seg_copy.first_ping
+                if seg_copy.last_ping is not None:
+                    prev.last_ping = seg_copy.last_ping
+                prev.ping_count += seg_copy.ping_count
+                prev.raw_iop_count += seg_copy.raw_iop_count
+                for fname in seg_copy.source_files:
+                    if fname not in prev.source_files:
+                        prev.source_files.append(fname)
+            else:
+                effective.append(seg_copy)
+        if not effective:
+            effective = [raw_segments[-1]]
+    else:
+        # No #MRZ pings in file(s): preserve every distinct #IOP state chronologically
+        effective = []
+        for seg in raw_segments:
+            if effective and effective[-1].params == seg.params:
+                prev = effective[-1]
+                prev.end_utc = max(prev.end_utc, seg.end_utc)
+                prev.raw_iop_count += seg.raw_iop_count
+                for fname in seg.source_files:
+                    if fname not in prev.source_files:
+                        prev.source_files.append(fname)
+            else:
+                effective.append(seg)
+
+    all_keys: list[str] = []
+    seen_keys: set[str] = set()
+    for seg in effective:
+        for key in seg.params:
+            if key not in seen_keys:
+                seen_keys.add(key)
+                all_keys.append(key)
+
+    intervals: list[KmallRuntimeInterval] = []
+    prev_params: dict[str, str] | None = None
+    for idx, seg in enumerate(effective, start=1):
+        changed: dict[str, tuple[str | None, str | None]] = {}
+        if prev_params is not None:
+            for key in all_keys:
+                old_v = prev_params.get(key)
+                new_v = seg.params.get(key)
+                if old_v != new_v:
+                    changed[key] = (old_v, new_v)
+        intervals.append(
+            KmallRuntimeInterval(
+                interval_index=idx,
+                start_utc=seg.start_utc,
+                end_utc=seg.end_utc,
+                first_ping=seg.first_ping,
+                last_ping=seg.last_ping,
+                ping_count=seg.ping_count,
+                source_files=seg.source_files,
+                params=seg.params,
+                changed_from_prev=changed,
+                raw_iop_count=seg.raw_iop_count,
+            )
+        )
+        prev_params = seg.params
+
+    constant_params: dict[str, str] = {}
+    changing_keys: list[str] = []
+    for key in all_keys:
+        vals = {iv.params.get(key) for iv in intervals}
+        if len(vals) == 1:
+            only_val = intervals[0].params.get(key)
+            if only_val is not None:
+                constant_params[key] = only_val
+        else:
+            changing_keys.append(key)
+
+    first_pings = [iv.first_ping for iv in intervals if iv.first_ping is not None]
+    last_pings = [iv.last_ping for iv in intervals if iv.last_ping is not None]
+
+    return KmallRuntimeSummary(
+        intervals=intervals,
+        all_param_keys=all_keys,
+        constant_params=constant_params,
+        changing_param_keys=changing_keys,
+        total_iop_packets=total_iop_packets,
+        total_pings=sum(iv.ping_count for iv in intervals),
+        first_ping=first_pings[0] if first_pings else None,
+        last_ping=last_pings[-1] if last_pings else None,
+        start_utc=intervals[0].start_utc if intervals else None,
+        end_utc=intervals[-1].end_utc if intervals else None,
+        collapsed_zero_ping_states=collapsed_zero_ping,
+    )
 
 
 def _make_kmb_dtype(num_bytes_per_sample: int) -> np.dtype:
@@ -360,12 +554,13 @@ def read_kmall_bundle(
     extract_svp: bool = True,
     extract_position: bool = True,
     extract_heading: bool = True,
+    extract_runtime: bool = False,
     resample_1hz: bool = True,
     log: LogCallback | None = None,
     progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> KmallExtractionBundle:
-    """Scan one or more `.kmall` files and extract `#IIP`, `#SVP`, `#SPO`, and `#SKM` data."""
+    """Scan one or more `.kmall` files and extract `#IIP`, `#IOP`, `#SVP`, `#SPO`, and `#SKM`."""
     if isinstance(input_path, list):
         files = sorted(Path(p) for p in input_path)
     else:
@@ -388,6 +583,10 @@ def read_kmall_bundle(
     ] = {}
     skm_active_flags: dict[int, bool] = {}
     kmb_dtype_cache: dict[int, np.dtype] = {}
+
+    raw_runtime_segments: list[_RawRuntimeSegment] = []
+    total_iop_packets = 0
+    last_global_ping_key: tuple[str, int] | None = None
 
     total_files = len(files)
     for file_idx, kmall_path in enumerate(files, start=1):
@@ -426,6 +625,60 @@ def read_kmall_bundle(
                             .decode("latin1", errors="replace")
                         )
                         installation = _parse_iip_text(txt)
+
+                elif dgm_type == b"#IOP" and extract_runtime:
+                    body = fh.read(num_bytes - 20)
+                    if len(body) > 6:
+                        txt_end = max(6, len(body) - 4)
+                        txt = (
+                            body[6:txt_end]
+                            .split(b"\x00", 1)[0]
+                            .decode("latin1", errors="replace")
+                        )
+                        params = parse_iop_text(txt)
+                        if params:
+                            total_iop_packets += 1
+                            dt_utc = datetime.fromtimestamp(
+                                float(h_sec) + float(h_nsec) * 1e-9, tz=UTC
+                            ).replace(tzinfo=None)
+                            if (
+                                raw_runtime_segments
+                                and raw_runtime_segments[-1].params == params
+                            ):
+                                cur_seg = raw_runtime_segments[-1]
+                                cur_seg.end_utc = max(cur_seg.end_utc, dt_utc)
+                                cur_seg.raw_iop_count += 1
+                                if kmall_path.name not in cur_seg.source_files:
+                                    cur_seg.source_files.append(kmall_path.name)
+                            else:
+                                raw_runtime_segments.append(
+                                    _RawRuntimeSegment(
+                                        params=params,
+                                        start_utc=dt_utc,
+                                        end_utc=dt_utc,
+                                        source_files=[kmall_path.name],
+                                        raw_iop_count=1,
+                                    )
+                                )
+
+                elif dgm_type == b"#MRZ" and extract_runtime and raw_runtime_segments:
+                    peek = fh.read(8)
+                    if len(peek) == 8:
+                        ping_cnt = int(struct.unpack_from("<H", peek, 6)[0])
+                        dt_utc = datetime.fromtimestamp(
+                            float(h_sec) + float(h_nsec) * 1e-9, tz=UTC
+                        ).replace(tzinfo=None)
+                        cur_seg = raw_runtime_segments[-1]
+                        ping_key = (kmall_path.name, ping_cnt)
+                        if ping_key != last_global_ping_key:
+                            last_global_ping_key = ping_key
+                            if cur_seg.first_ping is None:
+                                cur_seg.first_ping = ping_cnt
+                            cur_seg.last_ping = ping_cnt
+                            cur_seg.ping_count += 1
+                        cur_seg.end_utc = max(cur_seg.end_utc, dt_utc)
+                        if kmall_path.name not in cur_seg.source_files:
+                            cur_seg.source_files.append(kmall_path.name)
 
                 elif dgm_type == b"#SVP" and extract_svp:
                     body = fh.read(num_bytes - 20)
@@ -662,6 +915,14 @@ def read_kmall_bundle(
             data=df_hdg,
         )
 
+    runtime_summary = (
+        _build_runtime_summary(
+            raw_runtime_segments, total_iop_packets=total_iop_packets
+        )
+        if extract_runtime
+        else None
+    )
+
     if progress:
         progress(100)
 
@@ -671,6 +932,7 @@ def read_kmall_bundle(
         svp_casts=svp_casts,
         position_series=position_series,
         heading_series=heading_series,
+        runtime_summary=runtime_summary,
     )
 
 

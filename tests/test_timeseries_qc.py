@@ -1,0 +1,322 @@
+"""Tests for Time-Series QC tool: multi-column ASCII reader, stats/limits, Plotly HTML, CLI, and GUI."""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QApplication
+from typer.testing import CliRunner
+
+from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.readers.timeseries import (
+    inspect_tabular_ascii,
+    read_multicol_timeseries,
+)
+from fgmg_survey_toolkit.core.tools.timeseries_qc import (
+    TimeSeriesQcConfig,
+    make_timeseries_qc_plotly_figure,
+    run_timeseries_qc,
+)
+from fgmg_survey_toolkit.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
+
+
+def _qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication([])
+    assert isinstance(app, QApplication)
+    return app
+
+
+def _write_sample_qc_csv(path: Path) -> Path:
+    """Create a 1 Hz CSV with Roll, Pitch, Heave, a non-numeric Status col, a NaN, spikes, and a 30s gap."""
+    rows = ["Datetime,Roll,Pitch,Heave,Status"]
+    t0 = pd.Timestamp("2026-09-05 10:00:00")
+    for i in range(40):
+        offset_s = i if i < 20 else i + 30  # 30-second gap between row 19 and 20
+        ts = (t0 + pd.Timedelta(seconds=offset_s)).strftime("%Y-%m-%d %H:%M:%S")
+        roll = 0.05 * np.sin(i * 0.3)
+        pitch = -0.02 + 0.03 * np.cos(i * 0.25)
+        heave = 0.01 * np.sin(i * 0.5)
+        if i == 10:
+            roll = 0.65  # Upper exceedance
+        if i == 25:
+            roll = -0.55  # Lower exceedance
+        pitch_str = "" if i == 15 else f"{pitch:.4f}"  # 1 missing NaN
+        rows.append(f"{ts},{roll:.4f},{pitch_str},{heave:.4f},OK")
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_inspect_and_read_multicol_ascii_formats(tmp_path: Path) -> None:
+    csv_path = _write_sample_qc_csv(tmp_path / "motion_qc.csv")
+    preview = inspect_tabular_ascii(csv_path)
+    assert preview.detected_datetime_col == "Datetime"
+    assert preview.numeric_columns == ["Roll", "Pitch", "Heave"]
+    assert "Status" not in preview.numeric_columns
+    assert preview.detected_delimiter == ","
+
+    logs: list[tuple[str, str]] = []
+    ds = read_multicol_timeseries(
+        csv_path,
+        data_cols=["Roll", "Pitch"],
+        log=lambda lvl, msg: logs.append((lvl, msg)),
+    )
+    assert ds.datetime_label == "Datetime"
+    assert ds.data_columns == ["Roll", "Pitch"]
+    assert len(ds.data) == 40
+    assert ds.frequency.frequency_hz == pytest.approx(1.0, abs=0.05)
+    assert ds.frequency.large_gap_count == 1
+    assert ds.frequency.max_gap_s == pytest.approx(31.0, abs=0.1)
+    assert any(lvl == "warning" and "gap" in msg.lower() for lvl, msg in logs)
+
+    # Separate Date + Time tab-delimited file
+    tsv_path = tmp_path / "split_dt.txt"
+    tsv_path.write_text(
+        "Date\tTime\tDepth\tTemp\n"
+        "2026-09-05\t10:00:00\t12.5\t14.1\n"
+        "2026-09-05\t10:00:01\t12.6\t14.2\n"
+        "2026-09-05\t10:00:02\t12.4\t14.0\n",
+        encoding="utf-8",
+    )
+    tsv_prev = inspect_tabular_ascii(tsv_path)
+    assert tsv_prev.detected_datetime_col == "Date + Time"
+    assert tsv_prev.numeric_columns == ["Depth", "Temp"]
+    tsv_ds = read_multicol_timeseries(tsv_path)
+    assert tsv_ds.data_columns == ["Depth", "Temp"]
+    assert len(tsv_ds.data) == 3
+
+    # Whitespace-delimited with no header (header_row=0, value_start_row=1)
+    nohdr = tmp_path / "no_header.txt"
+    nohdr.write_text(
+        "2026-09-05T10:00:00 1.2 3.4\n2026-09-05T10:00:01 1.3 3.5\n",
+        encoding="utf-8",
+    )
+    nohdr_ds = read_multicol_timeseries(nohdr, header_row=0, value_start_row=1)
+    assert nohdr_ds.data_columns == ["Col_2", "Col_3"]
+    assert len(nohdr_ds.data) == 2
+
+
+def test_timeseries_qc_stacked_limits_histograms_rolling_and_gaps(
+    tmp_path: Path,
+) -> None:
+    csv_path = _write_sample_qc_csv(tmp_path / "sensor.csv")
+    out_dir = tmp_path / "qc_out"
+
+    cfg = TimeSeriesQcConfig(
+        input_path=csv_path,
+        output_folder=out_dir,
+        data_columns=("Roll", "Pitch", "Heave"),
+        layout_mode="Stacked",
+        show_mean=True,
+        show_1sigma=True,
+        show_2sigma=True,
+        lower_limit=-0.20,
+        upper_limit=0.20,
+        highlight_exceedances=True,
+        break_gaps=True,
+        rolling_window=5,
+        include_histogram=True,
+        save_csv=True,
+        offline_html=False,
+        vessel="Arctic",
+        project_name="Data QC Test",
+    )
+    res = run_timeseries_qc(cfg)
+    assert res.html_file.is_file()
+    assert res.csv_file is not None and res.csv_file.is_file()
+    assert len(res.column_stats) == 3
+
+    roll_st = next(s for s in res.column_stats if s.column == "Roll")
+    pitch_st = next(s for s in res.column_stats if s.column == "Pitch")
+    assert roll_st.count == 40
+    assert roll_st.missing_count == 0
+    assert roll_st.exceedance_count == 2  # +0.65 and -0.55 outside [-0.2, +0.2]
+    assert roll_st.in_spec_pct == pytest.approx(95.0)
+    assert "User" in roll_st.limit_basis
+    assert pitch_st.count == 39
+    assert pitch_st.missing_count == 1
+
+    # Verify figure structure: Table + Scattergl + Rolling + Exceedance markers + 3 Histograms
+    ds = read_multicol_timeseries(csv_path, data_cols=["Roll", "Pitch", "Heave"])
+    fig = make_timeseries_qc_plotly_figure(ds, res.column_stats, cfg)
+    assert any(t.type == "table" for t in fig.data)
+    hist_traces = [t for t in fig.data if t.type == "histogram"]
+    assert len(hist_traces) == 3
+    roll_trace = next(t for t in fig.data if t.name == "Roll")
+    # Gap-breaking inserted one NaN row -> len == 41 instead of 40
+    assert len(roll_trace.y) == 41
+    assert np.isnan(roll_trace.y).sum() == 1
+    assert any("Rolling (5)" in (t.name or "") for t in fig.data)
+    assert any("Out of Limit" in (t.name or "") for t in fig.data)
+
+    # Regression checks for clean layout & annotations:
+    # 1. No Plotly placeholder "new text" annotations on histogram hlines
+    ann_texts = [a.text for a in fig.layout.annotations]
+    assert all(txt != "new text" for txt in ann_texts)
+    # 2. Mean annotations sit cleanly inside plot (top left, positive xshift) — never outside left over y-axis
+    mean_anns = [
+        a for a in fig.layout.annotations if (a.text or "").startswith("Mean (")
+    ]
+    assert len(mean_anns) == 3
+    assert all(a.xanchor == "left" and (a.xshift or 0) > 0 for a in mean_anns)
+    # 3. Histogram "Count" x-axis label only appears on the bottom histogram row
+    count_xaxes = [
+        ax
+        for k, ax in fig.layout.to_plotly_json().items()
+        if k.startswith("xaxis")
+        and isinstance(ax, dict)
+        and ax.get("title", {}).get("text") == "Count"
+    ]
+    assert len(count_xaxes) == 1
+
+    # Zero is a valid limit (not treated as disabled)
+    res_zero = run_timeseries_qc(
+        TimeSeriesQcConfig(
+            input_path=csv_path,
+            output_folder=tmp_path / "qc_zero",
+            data_columns=("Roll",),
+            lower_limit=0.0,
+            upper_limit=None,
+            save_csv=False,
+            offline_html=False,
+        )
+    )
+    assert res_zero.column_stats[0].limit_basis == "User (L=0)"
+    assert res_zero.column_stats[0].exceedance_count > 0
+
+    # Invalid reversed limits must raise clear ValueError
+    with pytest.raises(ValueError, match="cannot be greater"):
+        run_timeseries_qc(
+            TimeSeriesQcConfig(
+                input_path=csv_path,
+                output_folder=tmp_path / "qc_bad",
+                lower_limit=1.0,
+                upper_limit=-1.0,
+            )
+        )
+
+
+def test_timeseries_qc_overlay_mode_and_sigma_limits(tmp_path: Path) -> None:
+    csv_path = _write_sample_qc_csv(tmp_path / "overlay.csv")
+    cfg = TimeSeriesQcConfig(
+        input_path=csv_path,
+        output_folder=tmp_path / "out_overlay",
+        data_columns=("Roll", "Heave"),
+        layout_mode="Overlay",
+        show_1sigma=True,
+        show_2sigma=True,
+        lower_limit=None,
+        upper_limit=None,
+        include_histogram=True,
+        save_csv=False,
+        offline_html=False,
+    )
+    res = run_timeseries_qc(cfg)
+    assert res.html_file.is_file()
+    assert res.csv_file is None
+    assert res.column_stats[0].limit_basis == "±2σ"
+
+    ds = read_multicol_timeseries(csv_path, data_cols=["Roll", "Heave"])
+    fig = make_timeseries_qc_plotly_figure(ds, res.column_stats, cfg)
+    assert fig.layout.barmode == "overlay"
+    assert len([t for t in fig.data if t.type == "histogram"]) == 2
+
+
+def test_cli_timeseries_qc_and_cli_builder(tmp_path: Path) -> None:
+    csv_path = _write_sample_qc_csv(tmp_path / "cli_data.csv")
+    out_dir = tmp_path / "cli_qc_out"
+
+    runner = CliRunner()
+    cli_res = runner.invoke(
+        cli_app,
+        [
+            "timeseries-qc",
+            str(csv_path),
+            "--out",
+            str(out_dir),
+            "--columns",
+            "Roll,Heave",
+            "--lower-limit",
+            "-0.2",
+            "--upper-limit",
+            "0.2",
+            "--rolling-window",
+            "3",
+            "--histogram",
+            "--cdn-html",
+        ],
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    assert list(out_dir.glob("*_Data_QC.html"))
+    assert list(out_dir.glob("*_QC_Statistics.csv"))
+
+    cmd = build_cli_command(
+        "timeseries_qc",
+        {
+            "input_path": str(csv_path),
+            "output_folder": str(out_dir),
+            "datetime_column": "Datetime",
+            "data_columns": ["Roll", "Heave"],
+            "layout_mode": "Overlay",
+            "show_1sigma": False,
+            "show_2sigma": True,
+            "lower_limit": 0.0,
+            "upper_limit": 1.5,
+            "rolling_window": 10,
+            "include_histogram": True,
+            "save_csv": False,
+            "offline_html": False,
+        },
+    )
+    tokens = shlex.split(cmd)
+    assert tokens[0:2] == ["fgmg-survey", "timeseries-qc"]
+    assert "--columns" in tokens and "Roll,Heave" in tokens
+    assert "--layout" in tokens and "Overlay" in tokens
+    assert "--no-1sigma" in tokens
+    assert "--lower-limit" in tokens and "0.0" in tokens
+    assert "--upper-limit" in tokens and "1.5" in tokens
+    assert "--rolling-window" in tokens and "10" in tokens
+    assert "--histogram" in tokens
+    assert "--no-csv" in tokens
+    assert "--cdn-html" in tokens
+
+
+def test_gui_timeseries_qc_live_column_discovery(tmp_path: Path) -> None:
+    _qapp()
+    csv_path = _write_sample_qc_csv(tmp_path / "gui_data.csv")
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    win = MainWindow(settings=settings)
+    win._tool_list.setCurrentRow(5)
+    assert win.current_form.tool.tool_id == "timeseries_qc"
+
+    # Setting input_path triggers live ASCII header inspection and populates column widgets
+    win.current_form.set_values({"input_path": str(csv_path)})
+    vals = win.current_form.get_values()
+    assert vals["datetime_column"] == "Datetime"
+    assert vals["data_columns"] == ["Roll", "Pitch", "Heave"]
+    assert vals["lower_limit"] is None
+    assert vals["upper_limit"] is None
+
+    # User selects subset of columns + explicit 0.0 lower limit
+    win.current_form.set_values(
+        {
+            "data_columns": ["Roll", "Heave"],
+            "lower_limit": "0.0",
+            "upper_limit": "0.25",
+            "layout_mode": "Overlay",
+        }
+    )
+    updated = win.current_form.get_values()
+    assert updated["data_columns"] == ["Roll", "Heave"]
+    assert updated["lower_limit"] == 0.0
+    assert updated["upper_limit"] == 0.25
+    assert updated["layout_mode"] == "Overlay"
+
+    win.close()

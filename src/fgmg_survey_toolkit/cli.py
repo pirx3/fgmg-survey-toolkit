@@ -31,6 +31,11 @@ from fgmg_survey_toolkit.core.tools.system_comparison import (
     SystemComparisonConfig,
     run_system_comparison,
 )
+from fgmg_survey_toolkit.core.tools.timeseries_qc import (
+    LayoutMode,
+    TimeSeriesQcConfig,
+    run_timeseries_qc,
+)
 from fgmg_survey_toolkit.core.tools.weather_plots import (
     WeatherPlotsConfig,
     run_weather_plots,
@@ -1275,6 +1280,13 @@ def kmall_extract_cmd(
             help="Extract Primary & Secondary Motion (Datetime, Roll, Pitch, Heave).",
         ),
     ] = True,
+    runtime: Annotated[
+        bool,
+        typer.Option(
+            "--runtime/--no-runtime",
+            help="Extract MBS Runtime Parameters (#IOP) grouped by ping/time intervals to HTML and Markdown.",
+        ),
+    ] = True,
     resample_1hz: Annotated[
         bool,
         typer.Option(
@@ -1322,6 +1334,7 @@ def kmall_extract_cmd(
         extract_position=position,
         extract_heading=heading,
         extract_motion=motion,
+        extract_runtime=runtime,
         resample_1hz=resample_1hz,
         export_full_metadata=full_metadata,
         save_map=save_map,
@@ -1346,8 +1359,250 @@ def kmall_extract_cmd(
         typer.echo(f"  Map HTML:       {result.map_html_file}")
     if result.motion_html_file:
         typer.echo(f"  Motion HTML:    {result.motion_html_file}")
+    if result.runtime_html_file:
+        typer.echo(f"  Runtime HTML:   {result.runtime_html_file}")
+    if result.runtime_md_file:
+        typer.echo(f"  Runtime MD:     {result.runtime_md_file}")
     if result.summary_file:
         typer.echo(f"  Summary:        {result.summary_file}")
+
+
+@app.command("timeseries-qc")
+def timeseries_qc_cmd(
+    input_path: Annotated[
+        Path,
+        typer.Argument(
+            exists=True,
+            dir_okay=False,
+            resolve_path=True,
+            help="Delimited ASCII / CSV time-series file (.csv, .txt, .log).",
+        ),
+    ],
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out",
+            "-o",
+            help="Output folder (defaults to project default or <input>/qc_output).",
+        ),
+    ] = None,
+    project_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--project-file",
+            "-p",
+            exists=True,
+            dir_okay=False,
+            help="Optional TOML project config file.",
+        ),
+    ] = None,
+    datetime_col: Annotated[
+        str | None,
+        typer.Option(
+            "--datetime-col",
+            help="Datetime column name or 1-based index (omit to auto-detect).",
+        ),
+    ] = None,
+    columns: Annotated[
+        str | None,
+        typer.Option(
+            "--columns",
+            "-c",
+            help="Comma-separated data column names or 1-based indices to plot (omit for all numeric columns).",
+        ),
+    ] = None,
+    layout: Annotated[
+        str | None,
+        typer.Option(
+            "--layout",
+            help="Multi-column layout: Stacked (default) or Overlay.",
+        ),
+    ] = None,
+    show_mean: Annotated[
+        bool | None,
+        typer.Option("--mean/--no-mean", help="Show horizontal Mean line."),
+    ] = None,
+    show_1sigma: Annotated[
+        bool | None,
+        typer.Option("--1sigma/--no-1sigma", help="Show ±1σ limit lines/band."),
+    ] = None,
+    show_2sigma: Annotated[
+        bool | None,
+        typer.Option("--2sigma/--no-2sigma", help="Show ±2σ (95%) limit lines/band."),
+    ] = None,
+    lower_limit: Annotated[
+        float | None,
+        typer.Option(
+            "--lower-limit",
+            help="Optional user-defined lower accuracy limit (horizontal line).",
+        ),
+    ] = None,
+    upper_limit: Annotated[
+        float | None,
+        typer.Option(
+            "--upper-limit",
+            help="Optional user-defined upper accuracy limit (horizontal line).",
+        ),
+    ] = None,
+    highlight_exceedances: Annotated[
+        bool | None,
+        typer.Option(
+            "--highlight-exceedances/--no-highlight-exceedances",
+            help="Highlight out-of-limit points in red and compute % in-spec.",
+        ),
+    ] = None,
+    break_gaps: Annotated[
+        bool | None,
+        typer.Option(
+            "--break-gaps/--connect-gaps",
+            help="Break plotted lines across large time gaps (> 5× median interval).",
+        ),
+    ] = None,
+    rolling_window: Annotated[
+        int | None,
+        typer.Option(
+            "--rolling-window",
+            help="Optional rolling mean window in samples (0 disables).",
+        ),
+    ] = None,
+    histogram: Annotated[
+        bool | None,
+        typer.Option(
+            "--histogram/--no-histogram",
+            help="Include value distribution histograms.",
+        ),
+    ] = None,
+    csv: Annotated[
+        bool | None,
+        typer.Option("--csv/--no-csv", help="Export summary statistics CSV."),
+    ] = None,
+    offline_html: Annotated[
+        bool | None,
+        typer.Option(
+            "--offline-html/--cdn-html",
+            help="Bundle Plotly.js inside HTML (offline) vs CDN-linked HTML.",
+        ),
+    ] = None,
+    header_row: Annotated[
+        int | None,
+        typer.Option("--header-row", help="1-based header row (0 = no header)."),
+    ] = None,
+    start_row: Annotated[
+        int | None,
+        typer.Option("--start-row", help="1-based first numeric data row."),
+    ] = None,
+    separator: Annotated[
+        str | None,
+        typer.Option(
+            "--separator",
+            help="Delimiter override (',', ';', '\\t', 'space'; omit to auto-detect).",
+        ),
+    ] = None,
+    start: Annotated[
+        str | None,
+        typer.Option("--start", help="Optional UTC start time (ISO-8601)."),
+    ] = None,
+    end: Annotated[
+        str | None,
+        typer.Option("--end", help="Optional UTC end time (ISO-8601)."),
+    ] = None,
+    title: Annotated[
+        str | None,
+        typer.Option("--title", help="Custom plot title."),
+    ] = None,
+) -> None:
+    """Interactive Data QC for any ASCII/CSV time-series file with statistics, limits, and HTML plot."""
+    from datetime import datetime as _dt
+
+    defaults: dict[str, Any] = {}
+    if project_file is not None:
+        proj_cfg = ProjectConfig.load(project_file)
+        defaults.update(proj_cfg.get_tool_settings("timeseries_qc"))
+
+    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
+        if cli_val is not None:
+            return cli_val
+        if key in defaults and defaults[key] not in (None, ""):
+            return defaults[key]
+        return fallback
+
+    proj_out = _opt_path(defaults.get("output_folder"))
+    output_folder = (out or proj_out or (input_path.parent / "qc_output")).resolve()
+
+    raw_layout = str(_pick(layout, "layout_mode", "Stacked")).strip()
+    layout_mode: LayoutMode = (
+        "Overlay" if raw_layout.lower() == "overlay" else "Stacked"
+    )
+
+    col_tuple: tuple[str, ...] = ()
+    if columns is not None and columns.strip():
+        col_tuple = tuple(c.strip() for c in columns.split(",") if c.strip())
+
+    start_dt = _dt.fromisoformat(start) if start else None
+    end_dt = _dt.fromisoformat(end) if end else None
+
+    resolved_lower = (
+        lower_limit
+        if lower_limit is not None
+        else (
+            float(defaults["lower_limit"])
+            if defaults.get("lower_limit") not in (None, "")
+            else None
+        )
+    )
+    resolved_upper = (
+        upper_limit
+        if upper_limit is not None
+        else (
+            float(defaults["upper_limit"])
+            if defaults.get("upper_limit") not in (None, "")
+            else None
+        )
+    )
+
+    config = TimeSeriesQcConfig(
+        input_path=input_path,
+        output_folder=output_folder,
+        datetime_column=str(datetime_col or ""),
+        data_columns=col_tuple,
+        layout_mode=layout_mode,
+        show_mean=bool(_pick(show_mean, "show_mean", True)),
+        show_1sigma=bool(_pick(show_1sigma, "show_1sigma", True)),
+        show_2sigma=bool(_pick(show_2sigma, "show_2sigma", True)),
+        lower_limit=resolved_lower,
+        upper_limit=resolved_upper,
+        highlight_exceedances=bool(
+            _pick(highlight_exceedances, "highlight_exceedances", True)
+        ),
+        break_gaps=bool(_pick(break_gaps, "break_gaps", True)),
+        rolling_window=int(_pick(rolling_window, "rolling_window", 0)),
+        include_histogram=bool(_pick(histogram, "include_histogram", False)),
+        save_csv=bool(_pick(csv, "save_csv", True)),
+        offline_html=bool(_pick(offline_html, "offline_html", True)),
+        header_row=int(_pick(header_row, "header_row", 1)),
+        value_start_row=int(_pick(start_row, "value_start_row", 2)),
+        separator=str(_pick(separator, "separator", "")),
+        start_time=start_dt,
+        end_time=end_dt,
+        title=str(_pick(title, "title", "")),
+        vessel=str(defaults.get("vessel") or ""),
+        project_name=str(defaults.get("project_name") or ""),
+        client_name=str(defaults.get("client_name") or ""),
+    )
+
+    try:
+        result = run_timeseries_qc(config, log=_console_log)
+    except Exception as exc:
+        _console_log("error", str(exc))
+        raise typer.Exit(code=1) from exc
+
+    typer.echo("")
+    typer.secho(
+        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    )
+    typer.echo(f"  HTML: {result.html_file}")
+    if result.csv_file:
+        typer.echo(f"  CSV:  {result.csv_file}")
 
 
 @project_app.command("import-setup")

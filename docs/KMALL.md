@@ -20,6 +20,7 @@ The binary reader lives in [`src/fgmg_survey_toolkit/core/readers/kmall.py`](../
 | Datagram | Purpose | Binary Struct / Notes |
 | --- | --- | --- |
 | **`#IIP`** | Installation Parameters | Extracts `SYSTEM:` model and installed `POSI_1`..`POSI_3` / `ATTI_1`..`ATTI_2` sensor formats and `U=ACTIVE` / `U=PASSIVE` roles. |
+| **`#IOP`** | Runtime Parameters | 6-byte header (`numBytesCmnPart`, `info`, `status`) + SIS runtime key/value sections (`Sector coverage`, `Depth settings`, `Transmit Control`, `Filtering`, etc.), correlated with `#MRZ` ping counters (`pingCnt`) into continuous ping/UTC intervals with zero-ping click bursts collapsed. |
 | **`#SVP`** | Sound Velocity Profile | 28-byte header (`numBytesCmnPart`, `numSamples`, `sensorFormat` e.g. `S00`/`S01`, `time_sec`, `lat`, `lon`) + 20-byte points (`<ffIff`: Depth, SV, padding, Temp, Salinity). Deduplicated across multi-file runs by `(timestamp, count, first_sv, last_sv, max_depth)`. |
 | **`#SPO`** | Position Sensor | 8-byte `EMdgmScommon` (`sensorSystem`, `sensorStatus`) + 40-byte `EMdgmSPOdataBlock` (`timeFromSensor_sec/nanosec`, `posFixQuality`, `correctedLat`, `correctedLong`, `SOG`, `COG`, `ellipsoidHeight`). Uses sensor timestamp when non-zero (falls back to datagram header time). Filters Kongsberg unavailable coordinate sentinels (`200.0°`). |
 | **`#SKM`** | Attitude / Heading (`#KMB`) | 12-byte `EMdgmSKMinfo` (`sensorSystem`, `sensorStatus`, `numSamplesArray`, `numBytesPerSample`) + strided 60-byte `KMbinary` headers (`time_sec/nanosec`, `lat`, `lon`, `height`, `roll`, `pitch`, `heading`, `heave`). |
@@ -75,7 +76,8 @@ Accepts a **single `.kmall` file** or an **entire folder of `.kmall` files** (se
 | **Motion (Roll/Pitch/Heave)** | `<prefix>_MOT_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Roll,Pitch,Heave` (UTC) |
 | **Attitude (Full)** | `<prefix>_ATT_<Primary\|Secondary>_ID<n>_<1Hz\|native>_Full.csv` | `Datetime,Heading,Roll,Pitch,Heave` |
 | **Track Map HTML** | `<prefix>_Track_Map.html` | Interactive Leaflet map with Primary/Secondary `#SPO` track polylines, start/end & timestamp markers, extracted `#SVP` casts, and Esri/EMODnet/GEBCO/OpenSeaMap layers (`--map/--no-map`) |
-| **Motion Plot HTML** | `<prefix>_Motion_Plot.html` | Interactive WebGL Plotly HTML time-series plot of Roll (°), Pitch (°), and Heave (m) for Primary/Secondary `#SKM` sensors with summary statistics table (`--motion-html/--no-motion-html`) |
+| **Motion Plot HTML** | `<prefix>_Motion_Plot.html` | Interactive WebGL Plotly HTML time-series plot of Roll (°), Pitch (°), and Heave (m) for Primary/Secondary `#SKM` sensors with summary statistics table and sensor visibility buttons (`--motion-html/--no-motion-html`) |
+| **Runtime Parameters** | `<prefix>_Runtime_Parameters.html` & `.md` | 3-part MBS `#IOP` report: grouped ping/UTC change intervals (diff-highlighted, zero-ping clicks collapsed, identical states merged across files), constant baseline parameters table, and collapsible full parameter matrix (`--runtime/--no-runtime`) |
 | **Summary** | `<prefix>_kmall_summary.txt` | Echo sounder model, sensor inventory, epoch counts, and output filenames |
 
 > **Tip — Primary vs. Secondary Comparison:** Run **KMALL Extractor** on a folder of `.kmall` files, then load the exported `POS_Primary_*_UTM.txt` and `POS_Secondary_*_UTM.txt` directly into **DGNSS Verification** (or `HDG_Primary_*.txt` and `HDG_Secondary_*.txt` into **System Comparison**) to compare the vessel's primary and backup sensors directly!

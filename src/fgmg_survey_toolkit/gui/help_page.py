@@ -211,7 +211,7 @@ _HELP_HTML = f"""
   <li><b>Set up your project once per mobilization:</b> Click <b>New Project…</b> (or <b>Import Setup TXT…</b> if you already have a <code>*_Setup.txt</code> note) in the top Project Bar, review Vessel, Client, Location, Logos, Leap Seconds, Sensors, and Antenna Baselines, and save <code>&lt;project&gt;.toml</code> inside the root of your mobilization folder.</li>
   <li><b>Automatic persistence:</b> FGMG Survey Toolkit remembers your last active project file and re-opens it automatically on restart. Every tool inherits shared project metadata, logos, sensors, and baselines automatically.</li>
   <li><b>Run any tool:</b> Pick a tool from the left sidebar, select your input file(s) or folder, adjust any optional settings under <b>Advanced Parameters</b>, and click <b>Run</b>.</li>
-  <li><b>Inspect deliverables:</b> Use <b>Open PDF</b>, <b>Open Interactive HTML</b> (opens in your browser with zoom/pan/hover), or <b>Open Output Folder</b> directly from the action bar.</li>
+  <li><b>Inspect deliverables:</b> Use <b>Open PDF</b>, <b>Open Interactive HTML</b>, <b>Open Map HTML</b>, <b>Open Runtime Params</b>, or <b>Open Output Folder</b> directly from the action bar.</li>
   <li><b>Batch automate in the terminal:</b> Reuse the exact same <code>.toml</code> project file with <code>fgmg-survey</code> (see §6).</li>
 </ol>
 
@@ -265,7 +265,7 @@ _HELP_HTML = f"""
   <tr>
     <td><b>SVP Report</b> &amp; <b>SVP Comparison</b></td>
     <td><code>.unb</code> (HYO2 SSM), <code>.asvp</code> (Kongsberg), <code>.s01</code> &amp; <code>.m1</code> (MVP), <code>.kmall</code> (Kongsberg SIS)</td>
-    <td>SVP Report accepts a single file or a folder searched recursively. SVP Comparison compares any two formats on a 0.01 m overlapping depth grid.</td>
+    <td>SVP Report accepts a single file or a folder searched recursively and exports A4 PDF, CSV, Plotly HTML, and an interactive Leaflet cast location map HTML. SVP Comparison compares any two formats on a 0.01 m overlapping depth grid.</td>
   </tr>
   <tr>
     <td><b>DGNSS Verification</b></td>
@@ -283,6 +283,11 @@ _HELP_HTML = f"""
     <td>Delimiter auto-detected; 1-based header row, data start row, datetime column, and value column configurable in <i>Advanced Parameters</i>.</td>
   </tr>
   <tr>
+    <td><b>Time-Series QC</b></td>
+    <td>Any delimited ASCII/CSV (<code>.csv</code>, <code>.txt</code>, <code>.log</code>, <code>.dat</code> — <code>,</code>, tab, <code>;</code>, <code>|</code>, whitespace) with a mandatory datetime column (or adjacent <code>Date</code> + <code>Time</code> columns) and one or more numeric data columns</td>
+    <td>Auto-detects delimiter, headers, and datetime column; live multi-column checklist in GUI; generates Stacked or Overlay WebGL Plotly HTML with basic statistics table, Mean / ±1σ / ±2σ bands, custom lower/upper accuracy limits, red exceedance highlighting, time-gap line breaks, optional rolling mean, distribution histograms, and statistics CSV.</td>
+  </tr>
+  <tr>
     <td><b>Weather Plots</b></td>
     <td>BOL-Weather Excel <code>.xlsx</code> (<code>openpyxl</code>)</td>
     <td>Generates wind roses, 16-sector Wind Force Shares, Sea State (Douglas), Air Temp/Pressure, and Wind Speed (kn) as PDF, PNGs, CSV, and HTML.</td>
@@ -290,7 +295,7 @@ _HELP_HTML = f"""
   <tr>
     <td><b>KMALL Extractor</b></td>
     <td>Kongsberg <code>.kmall</code> (single file or batch folder)</td>
-    <td>Fast seek-based extraction of <code>#SVP</code> (<code>.asvp</code>), Primary/Secondary <code>#SPO</code> Position (Qinsy-ready UTM &amp; Lat/Lon CSV), and Primary/Secondary <code>#SKM</code> Heading &amp; Motion (Roll, Pitch, Heave) CSV (1 Hz or native rate).</td>
+    <td>Fast seek-based extraction of <code>#SVP</code> (<code>.asvp</code>), Primary/Secondary <code>#SPO</code> Position (Qinsy-ready UTM &amp; Lat/Lon CSV), Primary/Secondary <code>#SKM</code> Heading &amp; Motion (Roll, Pitch, Heave) CSV (1 Hz or native rate), <code>#IOP</code> MBS Runtime Parameters (HTML + Markdown), interactive Leaflet vessel track map HTML, and WebGL Motion plot HTML.</td>
   </tr>
 </table>
 
@@ -313,6 +318,10 @@ fgmg-survey heading-verify prim.pos sec.pos obs_hdg.txt \
 
 # Generic two-file System Comparison
 fgmg-survey system-compare main.txt ref.txt --project-file Arctic_ISPRA.toml
+
+# Interactive Time-Series Data QC on any ASCII/CSV file with limits &amp; histograms
+fgmg-survey timeseries-qc sensor_log.csv --columns "Roll,Pitch,Heave" \
+  --lower-limit -0.5 --upper-limit 0.5 --histogram --out 06_Reports/DataQC
 
 # BOL-Weather Plots from .xlsx
 fgmg-survey weather-plots 08_Weather/VESSEL_BOL.xlsx --project-file Arctic_ISPRA.toml

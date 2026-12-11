@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
 
 from fgmg_survey_toolkit import __version__
 from fgmg_survey_toolkit.core.project import ProjectConfig
+from fgmg_survey_toolkit.core.readers.timeseries import inspect_tabular_ascii
 from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
 from fgmg_survey_toolkit.gui.help_page import HelpPageWidget
 from fgmg_survey_toolkit.gui.project_dialog import ProjectSettingsDialog
@@ -213,6 +214,136 @@ class OptionalDateTimeWidget(QWidget):
             self.checkbox.setChecked(True)
 
 
+class OptionalFloatWidget(QLineEdit):
+    """Line edit returning an optional float (None when blank; supports 0.0 and negatives)."""
+
+    def __init__(self, placeholder: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setPlaceholderText(placeholder)
+
+    def value(self) -> float | None:
+        text = self.text().strip().replace(",", ".")
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError as exc:
+            raise ValueError(f"Invalid numeric limit value: '{self.text()}'") from exc
+
+    def set_value(self, raw: Any) -> None:
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            self.setText("")
+            return
+        self.setText(str(raw).strip())
+
+
+class ColumnMultiSelectWidget(QWidget):
+    """Compact checkable multi-column picker populated dynamically from an input ASCII file."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pending_selection: list[str] | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(6)
+
+        self.btn_all = QPushButton("Select All", self)
+        self.btn_clear = QPushButton("Clear", self)
+        self.btn_reload = QPushButton("Reload Columns", self)
+        self.status_label = QLabel("Select an input file to load columns", self)
+        self.status_label.setStyleSheet("color: #6b7280; font-size: 11px;")
+
+        self.btn_all.clicked.connect(self.select_all)
+        self.btn_clear.clicked.connect(self.clear_selection)
+
+        btn_row.addWidget(self.btn_all)
+        btn_row.addWidget(self.btn_clear)
+        btn_row.addWidget(self.btn_reload)
+        btn_row.addWidget(self.status_label, 1)
+        layout.addLayout(btn_row)
+
+        self.list_widget = QListWidget(self)
+        self.list_widget.setMaximumHeight(135)
+        self.list_widget.setMinimumHeight(72)
+        layout.addWidget(self.list_widget)
+
+    def set_columns(
+        self,
+        columns: list[str],
+        *,
+        selected: list[str] | None = None,
+        status_text: str = "",
+    ) -> None:
+        chosen = selected if selected is not None else self._pending_selection
+        chosen_set = set(chosen) if chosen else None
+        self.list_widget.clear()
+        for col in columns:
+            item = QListWidgetItem(col, self.list_widget)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            check = (
+                Qt.CheckState.Checked
+                if (chosen_set is None or col in chosen_set)
+                else Qt.CheckState.Unchecked
+            )
+            item.setCheckState(check)
+        self._pending_selection = None
+        if status_text:
+            self.status_label.setText(status_text)
+        elif columns:
+            self.status_label.setText(f"{len(columns)} numeric column(s) detected")
+        else:
+            self.status_label.setText("No numeric columns detected")
+
+    def select_all(self) -> None:
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item is not None:
+                item.setCheckState(Qt.CheckState.Checked)
+
+    def clear_selection(self) -> None:
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item is not None:
+                item.setCheckState(Qt.CheckState.Unchecked)
+
+    def value(self) -> list[str]:
+        if self.list_widget.count() == 0 and self._pending_selection:
+            return list(self._pending_selection)
+        out: list[str] = []
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                out.append(item.text())
+        return out
+
+    def set_value(self, raw: Any) -> None:
+        if raw is None:
+            return
+        if isinstance(raw, (list, tuple)):
+            cols = [str(c).strip() for c in raw if str(c).strip()]
+        elif isinstance(raw, str):
+            cols = [c.strip() for c in raw.split(",") if c.strip()]
+        else:
+            return
+        if self.list_widget.count() == 0:
+            self._pending_selection = cols
+            return
+        col_set = set(cols)
+        for i in range(self.list_widget.count()):
+            item = self.list_widget.item(i)
+            if item is not None:
+                item.setCheckState(
+                    Qt.CheckState.Checked
+                    if item.text() in col_set
+                    else Qt.CheckState.Unchecked
+                )
+
+
 class DeclarativeToolForm(QWidget):
     """Auto-generated parameter form for a ToolSpec with collapsible Advanced options."""
 
@@ -276,7 +407,109 @@ class DeclarativeToolForm(QWidget):
             root_layout.addWidget(self._adv_container)
 
         root_layout.addStretch(1)
+        self._wire_file_column_bindings()
         self.restore_settings()
+        self._refresh_all_bound_columns()
+
+    def _wire_file_column_bindings(self) -> None:
+        source_params = sorted(
+            {p.source_file_param for p in self.tool.params if p.source_file_param}
+        )
+        for src_name in source_params:
+            src_widget = self._widgets.get(src_name)
+            if isinstance(src_widget, PathPickerWidget):
+                src_widget.line_edit.textChanged.connect(
+                    lambda _txt, s=src_name: self._refresh_file_columns(s)
+                )
+            for aux_name in ("header_row", "value_start_row", "separator"):
+                aux_widget = self._widgets.get(aux_name)
+                if isinstance(aux_widget, QSpinBox):
+                    aux_widget.valueChanged.connect(
+                        lambda _val, s=src_name: self._refresh_file_columns(s)
+                    )
+                elif isinstance(aux_widget, QLineEdit):
+                    aux_widget.editingFinished.connect(
+                        lambda s=src_name: self._refresh_file_columns(s)
+                    )
+            for param in self.tool.params:
+                if param.source_file_param == src_name:
+                    w = self._widgets.get(param.name)
+                    if isinstance(w, ColumnMultiSelectWidget):
+                        w.btn_reload.clicked.connect(
+                            lambda _checked=False, s=src_name: (
+                                self._refresh_file_columns(s)
+                            )
+                        )
+
+    def _refresh_all_bound_columns(self) -> None:
+        for src_name in sorted(
+            {p.source_file_param for p in self.tool.params if p.source_file_param}
+        ):
+            self._refresh_file_columns(src_name)
+
+    def _refresh_file_columns(self, source_param_name: str) -> None:
+        src_widget = self._widgets.get(source_param_name)
+        if not isinstance(src_widget, PathPickerWidget):
+            return
+        raw_path = src_widget.text().strip()
+        if not raw_path:
+            return
+        file_path = Path(raw_path)
+        if not file_path.is_file():
+            return
+
+        header_w = self._widgets.get("header_row")
+        start_w = self._widgets.get("value_start_row")
+        sep_w = self._widgets.get("separator")
+        header_row = header_w.value() if isinstance(header_w, QSpinBox) else 1
+        start_row = start_w.value() if isinstance(start_w, QSpinBox) else 2
+        sep_override = sep_w.text().strip() if isinstance(sep_w, QLineEdit) else ""
+
+        try:
+            preview = inspect_tabular_ascii(
+                file_path,
+                header_row=header_row,
+                value_start_row=start_row,
+                separator=sep_override or None,
+            )
+        except Exception as exc:
+            for param in self.tool.params:
+                if param.source_file_param == source_param_name:
+                    w = self._widgets.get(param.name)
+                    if isinstance(w, ColumnMultiSelectWidget):
+                        w.set_columns([], status_text=f"Could not inspect file: {exc}")
+            return
+
+        for param in self.tool.params:
+            if param.source_file_param != source_param_name:
+                continue
+            widget = self._widgets.get(param.name)
+            if param.kind == "column_select" and isinstance(widget, QComboBox):
+                options = ["Auto-detect"]
+                if (
+                    preview.detected_datetime_col
+                    and preview.detected_datetime_col not in preview.columns
+                ):
+                    options.append(preview.detected_datetime_col)
+                options.extend(preview.columns)
+                widget.blockSignals(True)
+                widget.clear()
+                widget.addItems(options)
+                widget.setCurrentText(preview.detected_datetime_col or "Auto-detect")
+                widget.blockSignals(False)
+            elif param.kind == "column_multi_select" and isinstance(
+                widget, ColumnMultiSelectWidget
+            ):
+                cols = preview.numeric_columns or [
+                    c for c in preview.columns if c != preview.detected_datetime_col
+                ]
+                widget.set_columns(
+                    cols,
+                    status_text=(
+                        f"{len(cols)} numeric column(s) · "
+                        f"datetime: {preview.detected_datetime_col or 'manual'}"
+                    ),
+                )
 
     def _on_toggle_advanced(self, checked: bool) -> None:
         self._adv_container.setVisible(checked)
@@ -338,6 +571,18 @@ class DeclarativeToolForm(QWidget):
             float_spin.setDecimals(param.decimals)
             float_spin.setValue(float(param.default or 0.0))
             widget = float_spin
+        elif param.kind == "optional_float":
+            opt_float = OptionalFloatWidget(placeholder=param.placeholder, parent=self)
+            opt_float.set_value(param.default)
+            widget = opt_float
+        elif param.kind == "column_select":
+            col_combo = QComboBox(self)
+            col_combo.setEditable(True)
+            col_combo.addItem(str(param.default or "Auto-detect"))
+            widget = col_combo
+        elif param.kind == "column_multi_select":
+            col_multi = ColumnMultiSelectWidget(self)
+            widget = col_multi
         elif param.kind == "bool":
             checkbox = QCheckBox(self)
             checkbox.setChecked(bool(param.default))
@@ -359,6 +604,10 @@ class DeclarativeToolForm(QWidget):
             widget = self._widgets[param.name]
             if isinstance(widget, PathPickerWidget):
                 values[param.name] = widget.text()
+            elif isinstance(widget, OptionalFloatWidget):
+                values[param.name] = widget.value()
+            elif isinstance(widget, ColumnMultiSelectWidget):
+                values[param.name] = widget.value()
             elif isinstance(widget, QLineEdit):
                 values[param.name] = widget.text().strip()
             elif isinstance(widget, QComboBox):
@@ -381,6 +630,10 @@ class DeclarativeToolForm(QWidget):
             widget = self._widgets[param.name]
             if isinstance(widget, PathPickerWidget):
                 widget.set_text(str(val))
+            elif isinstance(widget, OptionalFloatWidget):
+                widget.set_value(val)
+            elif isinstance(widget, ColumnMultiSelectWidget):
+                widget.set_value(val)
             elif isinstance(widget, QLineEdit):
                 widget.setText(str(val))
             elif isinstance(widget, QComboBox):
@@ -634,6 +887,11 @@ class MainWindow(QMainWindow):
         self._btn_open_map.setEnabled(False)
         self._btn_open_map.clicked.connect(self._open_primary_map)
 
+        self._btn_open_runtime = QPushButton("Open Runtime Params", workspace)
+        self._btn_open_runtime.setEnabled(False)
+        self._btn_open_runtime.setVisible(False)
+        self._btn_open_runtime.clicked.connect(self._open_primary_runtime)
+
         self._btn_copy_cli = QPushButton("Copy CLI Command", workspace)
         self._btn_copy_cli.setToolTip(
             "Copy the equivalent fgmg-survey CLI command for the current form to clipboard."
@@ -649,6 +907,7 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self._btn_open_pdf)
         action_row.addWidget(self._btn_open_html)
         action_row.addWidget(self._btn_open_map)
+        action_row.addWidget(self._btn_open_runtime)
         action_row.addStretch(1)
         action_row.addWidget(self._btn_copy_cli)
         action_row.addWidget(self._btn_clear_log)
@@ -1055,6 +1314,13 @@ class MainWindow(QMainWindow):
         self._btn_open_map.setEnabled(
             out is not None and out.primary_map is not None and out.primary_map.exists()
         )
+        has_runtime = (
+            out is not None
+            and out.primary_runtime_html is not None
+            and out.primary_runtime_html.exists()
+        )
+        self._btn_open_runtime.setVisible(has_runtime)
+        self._btn_open_runtime.setEnabled(has_runtime)
 
     def _open_local_path(self, path: Path | None) -> None:
         if path is not None and path.exists():
@@ -1075,6 +1341,10 @@ class MainWindow(QMainWindow):
     def _open_primary_map(self) -> None:
         if self._last_output:
             self._open_local_path(self._last_output.primary_map)
+
+    def _open_primary_runtime(self) -> None:
+        if self._last_output:
+            self._open_local_path(self._last_output.primary_runtime_html)
 
 
 def main() -> int:

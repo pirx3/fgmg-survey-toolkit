@@ -212,7 +212,7 @@ def test_gui_switches_to_weather_plots(qapp: QApplication, tmp_path: Path) -> No
     window = MainWindow(settings=settings)
     window.set_active_project(ProjectConfig.load(proj_file))
 
-    window._tool_list.setCurrentRow(5)
+    window._tool_list.setCurrentRow(6)
     assert window.current_form.tool.tool_id == "weather_plots"
     vals = window.current_form.get_values()
     assert vals["vessel"] == "Fugro Supporter"

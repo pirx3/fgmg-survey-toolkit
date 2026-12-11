@@ -337,6 +337,13 @@ def build_cli_command(
             default=True,
         )
         _add_bool(
+            parts,
+            "--runtime",
+            "--no-runtime",
+            values.get("extract_runtime", True),
+            default=True,
+        )
+        _add_bool(
             parts, "--1hz", "--native-rate", values.get("resample_1hz"), default=True
         )
         _add_bool(
@@ -367,6 +374,89 @@ def build_cli_command(
             values.get("offline_html", True),
             default=True,
         )
+
+    elif tool_id == "timeseries_qc":
+        parts.append("timeseries-qc")
+        parts.append(_quote(str(values.get("input_path") or "<INPUT_CSV_OR_TXT>")))
+        _add_opt(parts, "--out", values.get("output_folder"))
+        if project_path is not None:
+            _add_opt(parts, "--project-file", str(project_path))
+        dt_col = str(values.get("datetime_column") or "").strip()
+        if dt_col and dt_col.lower() not in {"auto", "auto-detect"}:
+            _add_opt(parts, "--datetime-col", dt_col)
+        raw_cols = values.get("data_columns")
+        if isinstance(raw_cols, (list, tuple)) and raw_cols:
+            _add_opt(parts, "--columns", ",".join(str(c) for c in raw_cols))
+        elif isinstance(raw_cols, str) and raw_cols.strip():
+            _add_opt(parts, "--columns", raw_cols.strip())
+        layout = str(values.get("layout_mode") or "Stacked")
+        if layout != "Stacked":
+            _add_opt(parts, "--layout", layout)
+        _add_bool(
+            parts, "--mean", "--no-mean", values.get("show_mean", True), default=True
+        )
+        _add_bool(
+            parts,
+            "--1sigma",
+            "--no-1sigma",
+            values.get("show_1sigma", True),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--2sigma",
+            "--no-2sigma",
+            values.get("show_2sigma", True),
+            default=True,
+        )
+        if values.get("lower_limit") not in (None, ""):
+            _add_opt(parts, "--lower-limit", values.get("lower_limit"))
+        if values.get("upper_limit") not in (None, ""):
+            _add_opt(parts, "--upper-limit", values.get("upper_limit"))
+        _add_bool(
+            parts,
+            "--highlight-exceedances",
+            "--no-highlight-exceedances",
+            values.get("highlight_exceedances", True),
+            default=True,
+        )
+        _add_bool(
+            parts,
+            "--break-gaps",
+            "--connect-gaps",
+            values.get("break_gaps", True),
+            default=True,
+        )
+        rw = int(values.get("rolling_window") or 0)
+        if rw > 0:
+            parts.extend(["--rolling-window", str(rw)])
+        _add_bool(
+            parts,
+            "--histogram",
+            "--no-histogram",
+            values.get("include_histogram", False),
+            default=False,
+        )
+        _add_bool(
+            parts, "--csv", "--no-csv", values.get("save_csv", True), default=True
+        )
+        _add_bool(
+            parts,
+            "--offline-html",
+            "--cdn-html",
+            values.get("offline_html", True),
+            default=True,
+        )
+        raw_hdr_row = values.get("header_row")
+        hdr_row = 1 if raw_hdr_row is None else int(raw_hdr_row)
+        if hdr_row != 1:
+            parts.extend(["--header-row", str(hdr_row)])
+        if int(values.get("value_start_row") or 2) != 2:
+            parts.extend(["--start-row", str(values["value_start_row"])])
+        _add_opt(parts, "--separator", values.get("separator"))
+        _add_opt(parts, "--start", values.get("start_time"))
+        _add_opt(parts, "--end", values.get("end_time"))
+        _add_opt(parts, "--title", values.get("title"))
 
     else:
         parts.append(tool_id)

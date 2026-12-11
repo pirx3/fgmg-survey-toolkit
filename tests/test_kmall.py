@@ -30,10 +30,15 @@ from fgmg_survey_toolkit.core.readers.gnss import (
 )
 from fgmg_survey_toolkit.core.readers.kmall import (
     KmallSensorSeries,
+    parse_iop_text,
     read_kmall_bundle,
     select_kmall_sensor,
 )
 from fgmg_survey_toolkit.core.readers.svp import read_svp_file
+from fgmg_survey_toolkit.core.runtime_report import (
+    render_runtime_parameters_html,
+    render_runtime_parameters_markdown,
+)
 from fgmg_survey_toolkit.core.tools.dgnss_verification import (
     DgnssVerificationConfig,
     run_dgnss_verification,
@@ -76,8 +81,39 @@ def _pack_dgm(dgm_type: bytes, body: bytes, sec: int, nsec: int = 0) -> bytes:
     return hdr + body + struct.pack("<I", total)
 
 
+def _pack_iop(runtime_text: str, sec: int, nsec: int = 0) -> bytes:
+    """Pack a Kongsberg `#IOP` runtime parameter datagram."""
+    payload = runtime_text.encode("latin1") + b"\x00"
+    body = struct.pack("<HHH", 6 + len(payload), 0, 0) + payload
+    return _pack_dgm(b"#IOP", body, sec, nsec)
+
+
+def _pack_mrz_ping(ping_cnt: int, sec: int, nsec: int = 0) -> bytes:
+    """Pack a minimal `#MRZ` datagram carrying partition + cmnPart pingCnt."""
+    body = struct.pack("<HHHH", 1, 1, 12, ping_cnt) + b"\x00" * 128
+    return _pack_dgm(b"#MRZ", body, sec, nsec)
+
+
+def _sample_iop_text(port_angle: str = "55.0", freq: str = "200kHz") -> str:
+    return (
+        "\nSector coverage\n"
+        f"Max angle RX_1 Port:      {port_angle}\n"
+        "Max angle RX_2 Starboard: 55.0\n"
+        "Beam spacing: High density\n\n"
+        "Depth settings\n"
+        f"Frequency: {freq}\n"
+        "Dual swath: Dynamic\n\n"
+        "Transmit Control\n"
+        "Pitch stabilisation: On\n\n"
+        "Yaw Stabilisation Mode: Off\n\n"
+        "TX Power\n"
+        "Transmit power level: Normal\n\n"
+        "Water Column: Off\n"
+    )
+
+
 def _write_synthetic_kmall(path: Path) -> Path:
-    """Create a realistic binary KMALL file containing #IIP, #MRZ, #SVP, #SPO, and #SKM."""
+    """Create a realistic binary KMALL file containing #IIP, #IOP, #MRZ, #SVP, #SPO, and #SKM."""
     t0 = int(datetime(2026, 9, 5, 1, 0, 0, tzinfo=UTC).timestamp())
     chunks: list[bytes] = []
 
@@ -93,8 +129,18 @@ def _write_synthetic_kmall(path: Path) -> Path:
     iip_body = struct.pack("<HHHHHH", 12, 0, 0, 0, 0, 0) + iip_text
     chunks.append(_pack_dgm(b"#IIP", iip_body, t0))
 
-    # 2. Dummy #MRZ bathymetry packet (should be skipped cleanly)
-    chunks.append(_pack_dgm(b"#MRZ", b"\x00" * 4096, t0))
+    # 2. #IOP runtime parameters + #MRZ pings (including dual-swath duplicate & 0-ping click burst)
+    chunks.append(_pack_iop(_sample_iop_text("55.0"), t0))
+    for p_idx, ping_no in enumerate(range(100, 105)):
+        # Two sub-swath #MRZ packets per ping to test unique ping counting
+        chunks.append(_pack_mrz_ping(ping_no, t0 + p_idx))
+        chunks.append(_pack_mrz_ping(ping_no, t0 + p_idx, 100_000_000))
+
+    # Transient zero-ping click (56.0) immediately followed by effective state (60.0)
+    chunks.append(_pack_iop(_sample_iop_text("56.0"), t0 + 5))
+    chunks.append(_pack_iop(_sample_iop_text("60.0"), t0 + 5, 200_000_000))
+    for p_idx, ping_no in enumerate(range(105, 110)):
+        chunks.append(_pack_mrz_ping(ping_no, t0 + 6 + p_idx))
 
     # 3. #SVP (S01 format: Depth, SV, Temp, Salinity)
     svp_pts = [
@@ -243,7 +289,26 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
     assert res.map_html_file.name == "line_01_Track_Map.html"
     assert res.motion_html_file is not None and res.motion_html_file.is_file()
     assert res.motion_html_file.name == "line_01_Motion_Plot.html"
+    assert res.runtime_html_file is not None and res.runtime_html_file.is_file()
+    assert res.runtime_html_file.name == "line_01_Runtime_Parameters.html"
+    assert res.runtime_md_file is not None and res.runtime_md_file.is_file()
+    assert res.runtime_md_file.name == "line_01_Runtime_Parameters.md"
     assert res.summary_file is not None and res.summary_file.is_file()
+
+    # Verify 3-part MBS Runtime Parameters HTML & Markdown reports
+    rt_html = res.runtime_html_file.read_text(encoding="utf-8")
+    rt_md = res.runtime_md_file.read_text(encoding="utf-8")
+    assert "1. Runtime Parameter Intervals" in rt_html
+    assert "2. Baseline Parameters" in rt_html
+    assert "3. Full Parameter Snapshot Matrix" in rt_html
+    assert "100 – 104" in rt_html
+    assert "105 – 109" in rt_html
+    assert "cell-changed" in rt_html
+    assert "1 transient 0-ping click(s) collapsed" in rt_html
+    assert "100 – 104" in rt_md
+    assert "105 – 109" in rt_md
+    assert "**60.0**" in rt_md
+    assert "200kHz" in rt_md
 
     motion_html = res.motion_html_file.read_text(encoding="utf-8")
     assert "Roll (\\u00b0)" in motion_html or "Roll (°)" in motion_html
@@ -317,10 +382,14 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
     assert list(cli_out.glob("*_MOT_*.txt"))
     assert list(cli_out.glob("*_Track_Map.html"))
     assert list(cli_out.glob("*_Motion_Plot.html"))
+    assert list(cli_out.glob("*_Runtime_Parameters.html"))
+    assert list(cli_out.glob("*_Runtime_Parameters.md"))
     assert "Map HTML:" in cli_res.output
     assert "Motion HTML:" in cli_res.output
+    assert "Runtime HTML:" in cli_res.output
+    assert "Runtime MD:" in cli_res.output
 
-    # --no-map and --no-motion-html suppress HTML deliverables
+    # --no-map, --no-motion-html, and --no-runtime suppress those deliverables
     cli_nomap_out = tmp_path / "cli_nomap"
     cli_nomap = runner.invoke(
         cli_app,
@@ -331,11 +400,35 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
             str(cli_nomap_out),
             "--no-map",
             "--no-motion-html",
+            "--no-runtime",
         ],
     )
     assert cli_nomap.exit_code == 0, cli_nomap.output
     assert not list(cli_nomap_out.glob("*_Track_Map.html"))
     assert not list(cli_nomap_out.glob("*_Motion_Plot.html"))
+    assert not list(cli_nomap_out.glob("*_Runtime_Parameters.html"))
+    assert not list(cli_nomap_out.glob("*_Runtime_Parameters.md"))
+
+    # Runtime-only extraction CLI test
+    rt_only_out = tmp_path / "cli_rt_only"
+    cli_rt = runner.invoke(
+        cli_app,
+        [
+            "kmall-extract",
+            str(kmall_file),
+            "--out",
+            str(rt_only_out),
+            "--no-svp",
+            "--no-position",
+            "--no-heading",
+            "--no-motion",
+            "--runtime",
+        ],
+    )
+    assert cli_rt.exit_code == 0, cli_rt.output
+    assert list(rt_only_out.glob("*_Runtime_Parameters.html"))
+    assert list(rt_only_out.glob("*_Runtime_Parameters.md"))
+    assert not list(rt_only_out.glob("*_MOT_*.txt"))
 
     # Motion-only extraction CLI test still generates Motion Plot HTML (and skips Track Map)
     mot_only_out = tmp_path / "cli_mot_only"
@@ -405,6 +498,72 @@ def test_make_kmall_motion_plotly_figure_structure_and_stats(tmp_path: Path) -> 
         True,
         True,
     ]
+
+
+def test_kmall_runtime_parameters_parsing_merging_and_xss(tmp_path: Path) -> None:
+    parsed = parse_iop_text(_sample_iop_text("55.0", "200kHz"))
+    assert parsed["Sector coverage / Max angle RX_1 Port"] == "55.0"
+    assert parsed["Depth settings / Frequency"] == "200kHz"
+    # Standalone lines after blank lines must NOT inherit previous section name
+    assert parsed["Yaw Stabilisation Mode"] == "Off"
+    assert parsed["Water Column"] == "Off"
+
+    # Two consecutive KMALL files with identical parameters (plus a 0-ping bounce 55 -> 54 -> 55)
+    # must merge cleanly into ONE continuous interval spanning both files!
+    t0 = int(datetime(2026, 9, 5, 2, 0, 0, tzinfo=UTC).timestamp())
+    f1 = tmp_path / "001_line.kmall"
+    f2 = tmp_path / "002_line.kmall"
+    f1.write_bytes(
+        b"".join(
+            [
+                _pack_iop(_sample_iop_text("55.0"), t0),
+                _pack_mrz_ping(200, t0 + 1),
+                _pack_mrz_ping(201, t0 + 2),
+                _pack_iop(_sample_iop_text("54.0"), t0 + 3),  # 0-ping bounce
+                _pack_iop(_sample_iop_text("55.0"), t0 + 3, 500_000_000),
+            ]
+        )
+    )
+    f2.write_bytes(
+        b"".join(
+            [
+                _pack_iop(_sample_iop_text("55.0"), t0 + 10),
+                _pack_mrz_ping(202, t0 + 11),
+                _pack_mrz_ping(203, t0 + 12),
+            ]
+        )
+    )
+
+    bundle = read_kmall_bundle(
+        tmp_path,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=False,
+        extract_runtime=True,
+    )
+    rt = bundle.runtime_summary
+    assert rt is not None
+    assert len(rt.intervals) == 1
+    assert rt.intervals[0].first_ping == 200
+    assert rt.intervals[0].last_ping == 203
+    assert rt.intervals[0].ping_count == 4
+    assert rt.intervals[0].source_files == ["001_line.kmall", "002_line.kmall"]
+    assert rt.collapsed_zero_ping_states == 1
+    assert not rt.changing_param_keys
+
+    # XSS escaping in HTML report
+    html_doc = render_runtime_parameters_html(
+        rt,
+        title='<script>alert("xss")</script>',
+        system_model='EM2040"><img src=x onerror=alert(1)>',
+    )
+    assert "<script>alert(" not in html_doc
+    assert "<img src=x" not in html_doc
+    assert "No runtime parameter changes were detected" in html_doc
+
+    md_doc = render_runtime_parameters_markdown(rt, title="Runtime Test")
+    assert "200 – 203" in md_doc
+    assert "No runtime parameter changes were detected" in md_doc
 
 
 def test_kmall_track_map_gap_splitting_null_filtering_and_xss() -> None:
@@ -563,6 +722,7 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
     assert vals["extract_position"] is True
     assert vals["extract_heading"] is True
     assert vals["extract_motion"] is True
+    assert vals["extract_runtime"] is True
     assert vals["resample_1hz"] is True
     assert vals["save_map"] is True
     assert vals["save_motion_html"] is True
@@ -572,16 +732,21 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
     dummy_motion_html.write_text("<html></html>", encoding="utf-8")
     dummy_map_html = tmp_path / "demo_Track_Map.html"
     dummy_map_html.write_text("<html></html>", encoding="utf-8")
+    dummy_rt_html = tmp_path / "demo_Runtime_Parameters.html"
+    dummy_rt_html.write_text("<html></html>", encoding="utf-8")
     win._on_run_succeeded(
         ToolRunOutput(
             output_folder=tmp_path,
             summary="Done",
             primary_html=dummy_motion_html,
             primary_map=dummy_map_html,
+            primary_runtime_html=dummy_rt_html,
         )
     )
     assert win._btn_open_html.isEnabled() is True
     assert win._btn_open_map.isEnabled() is True
+    assert win._btn_open_runtime.isEnabled() is True
+    assert win._btn_open_runtime.isHidden() is False
 
     cmd = build_cli_command(
         "kmall_extractor",
@@ -592,6 +757,7 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
             "extract_position": True,
             "extract_heading": False,
             "extract_motion": False,
+            "extract_runtime": False,
             "resample_1hz": False,
             "export_full_metadata": True,
             "save_map": False,
@@ -602,6 +768,7 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
     assert "fgmg-survey kmall-extract" in cmd
     assert "--no-heading" in cmd
     assert "--no-motion" in cmd
+    assert "--no-runtime" in cmd
     assert "--native-rate" in cmd
     assert "--no-map" in cmd
     assert "--no-motion-html" in cmd
@@ -635,6 +802,8 @@ def test_real_em2040_kmall_extraction_and_svp_report(tmp_path: Path) -> None:
     assert ext_res.svp_files and ext_res.position_files and ext_res.heading_files
     assert ext_res.map_html_file is not None and ext_res.map_html_file.is_file()
     assert ext_res.motion_html_file is not None and ext_res.motion_html_file.is_file()
+    assert ext_res.runtime_html_file is not None and ext_res.runtime_html_file.is_file()
+    assert ext_res.runtime_md_file is not None and ext_res.runtime_md_file.is_file()
 
     svp_res = run_svp_report(
         SvpReportConfig(

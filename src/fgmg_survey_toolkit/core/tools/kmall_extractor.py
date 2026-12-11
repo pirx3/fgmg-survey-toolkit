@@ -21,6 +21,7 @@ from fgmg_survey_toolkit.core.readers.kmall import (
     read_kmall_bundle,
 )
 from fgmg_survey_toolkit.core.reporting import COLOR_SV
+from fgmg_survey_toolkit.core.runtime_report import write_runtime_parameters_reports
 
 _MOTION_SENSOR_COLORS: tuple[str, ...] = (
     COLOR_SV,
@@ -52,6 +53,7 @@ class KmallExtractorConfig:
     extract_position: bool = True
     extract_heading: bool = True
     extract_motion: bool = True
+    extract_runtime: bool = True
     resample_1hz: bool = True
     export_full_metadata: bool = True
     save_map: bool = True
@@ -72,6 +74,8 @@ class KmallExtractorResult:
     motion_files: list[Path] = field(default_factory=list)
     map_html_file: Path | None = None
     motion_html_file: Path | None = None
+    runtime_html_file: Path | None = None
+    runtime_md_file: Path | None = None
     summary_file: Path | None = None
 
 
@@ -331,9 +335,10 @@ def run_kmall_extractor(
         or config.extract_position
         or config.extract_heading
         or config.extract_motion
+        or config.extract_runtime
     ):
         raise ValueError(
-            "Select at least one dataset to extract (SVP, Position, Heading, or Motion)."
+            "Select at least one dataset to extract (SVP, Position, Heading, Motion, or Runtime Parameters)."
         )
 
     out_dir = Path(config.output_folder)
@@ -344,6 +349,7 @@ def run_kmall_extractor(
         extract_svp=config.extract_svp,
         extract_position=config.extract_position,
         extract_heading=(config.extract_heading or config.extract_motion),
+        extract_runtime=config.extract_runtime,
         resample_1hz=config.resample_1hz,
         log=log,
         progress=(lambda p: progress(int(p * 0.8))) if progress else None,
@@ -590,6 +596,40 @@ def run_kmall_extractor(
                 log,
                 "success",
                 f"Saved interactive motion plot HTML: {motion_html_path}",
+            )
+
+    # 6. MBS Runtime Parameters (#IOP) -> HTML + Markdown reports
+    if config.extract_runtime:
+        if bundle.runtime_summary is None or not bundle.runtime_summary.intervals:
+            _emit(
+                log,
+                "warning",
+                "No #IOP runtime parameter records found in input KMALL file(s).",
+            )
+            summary_lines.append("MBS Runtime Parameters: 0 #IOP packets found")
+        else:
+            rt_html, rt_md = write_runtime_parameters_reports(
+                bundle.runtime_summary,
+                out_dir,
+                base_prefix,
+                title=f"MBS Runtime Parameters — {Path(config.input_path).name}",
+                system_model=bundle.installation.system_model,
+                source_name=Path(config.input_path).name,
+                files_scanned=len(bundle.source_files),
+            )
+            result.runtime_html_file = rt_html
+            result.runtime_md_file = rt_md
+            rt = bundle.runtime_summary
+            summary_lines.append(
+                f"MBS Runtime Parameters: {len(rt.intervals)} interval(s), "
+                f"{len(rt.changing_param_keys)} changed / {len(rt.constant_params)} constant "
+                f"-> {rt_html.name}, {rt_md.name}"
+            )
+            _emit(
+                log,
+                "success",
+                f"Saved MBS runtime parameters ({len(rt.intervals)} interval(s), "
+                f"{len(rt.changing_param_keys)} changed): {rt_html.name}, {rt_md.name}",
             )
 
     summary_path = out_dir / f"{base_prefix}_kmall_summary.txt"
