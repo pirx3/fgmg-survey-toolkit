@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,18 @@ VESSEL_LIST: tuple[str, ...] = (
 
 class OperationCancelledError(RuntimeError):
     """Raised when a user cancels an active processing run."""
+
+
+def emit_log(log: LogCallback | None, level: str, message: str) -> None:
+    """Safely dispatch a log message when a callback is provided."""
+    if log is not None:
+        log(level, message)
+
+
+def check_cancelled(cancel_event: threading.Event | None) -> None:
+    """Raise `OperationCancelledError` if cooperative cancellation was requested."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise OperationCancelledError("Operation cancelled by user.")
 
 
 @dataclass(slots=True)

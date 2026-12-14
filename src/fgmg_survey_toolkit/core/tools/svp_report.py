@@ -23,6 +23,8 @@ from fgmg_survey_toolkit.core.models import (
     SvpReportConfig,
     SvpReportResult,
     SvpStats,
+    check_cancelled,
+    emit_log,
 )
 from fgmg_survey_toolkit.core.readers.svp import (
     decimal_degrees_to_ddm,
@@ -40,21 +42,13 @@ from fgmg_survey_toolkit.core.reporting import (
     add_optional_logos,
     build_pdf_metadata,
     create_a4_figure,
+    escape_plotly_hover,
+    escape_plotly_html,
     make_timestamp_prefix,
 )
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
 
 
 def _has_nonzero_series(df: pd.DataFrame, column: str) -> bool:
@@ -286,7 +280,10 @@ def make_svp_plotly_figure(
         subtitle = _plotly_subtitle(profile.stats)
         fig.update_layout(
             title={
-                "text": f"{title}<br><sup>{subtitle}</sup>",
+                "text": (
+                    f"{escape_plotly_html(title)}"
+                    f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+                ),
                 "x": 0.5,
                 "y": 0.97,
                 "yref": "container",
@@ -341,6 +338,7 @@ def make_svp_plotly_figure(
     for profile in profiles:
         idx = len(fig.data)
         label = profile.source_path.stem
+        safe_label = escape_plotly_hover(label)
         fig.add_trace(
             go.Scatter(
                 x=profile.data["SV"],
@@ -349,17 +347,18 @@ def make_svp_plotly_figure(
                 name=label,
                 visible=True,
                 hovertemplate=(
-                    f"<b>{label}</b><br>"
+                    f"<b>{safe_label}</b><br>"
                     "Depth: %{y:.2f} m<br>"
                     "SV: %{x:.2f} m/s<extra></extra>"
                 ),
             )
         )
         overlay_indices.append(idx)
+    safe_title = escape_plotly_html(title)
     trace_groups.append(
         (
             f"All Casts — SV Overlay ({len(profiles)})",
-            f"{title} — All Casts Overlay ({len(profiles)} profiles)",
+            f"{safe_title} — All Casts Overlay ({len(profiles)} profiles)",
             overlay_indices,
             False,
             False,
@@ -377,7 +376,7 @@ def make_svp_plotly_figure(
         trace_groups.append(
             (
                 profile.source_path.stem,
-                f"{title}<br><sup>{subtitle}</sup>",
+                f"{safe_title}<br><sup>{escape_plotly_html(subtitle)}</sup>",
                 cast_indices,
                 has_temp,
                 has_sal,
@@ -417,7 +416,7 @@ def make_svp_plotly_figure(
 
     fig.update_layout(
         title={
-            "text": f"{title} — All Casts Overlay ({len(profiles)} profiles)",
+            "text": f"{safe_title} — All Casts Overlay ({len(profiles)} profiles)",
             "x": 0.5,
             "y": 0.97,
             "yref": "container",
@@ -564,22 +563,22 @@ def run_svp_report(
     individual_png_by_stem: dict[str, Path] = {}
     individual_html_by_stem: dict[str, Path] = {}
 
-    _emit(log, "info", f"Found {len(files)} SVP file(s) in {config.input_path}")
+    emit_log(log, "info", f"Found {len(files)} SVP file(s) in {config.input_path}")
 
     cancelled = False
     try:
         total = len(files)
         for idx, svp_path in enumerate(files, start=1):
-            _check_cancelled(cancel_event)
+            check_cancelled(cancel_event)
 
             if svp_path.stat().st_size == 0:
-                _emit(log, "warning", f"Skipping empty file: {svp_path.name}")
+                emit_log(log, "warning", f"Skipping empty file: {svp_path.name}")
                 result.skipped_files.append(svp_path)
                 if progress:
                     progress(int((idx / total) * 100))
                 continue
 
-            _emit(log, "info", f"[{idx}/{total}] Processing {svp_path.name}")
+            emit_log(log, "info", f"[{idx}/{total}] Processing {svp_path.name}")
             try:
                 profile = read_svp_file(
                     svp_path,
@@ -591,7 +590,7 @@ def run_svp_report(
                     log=log,
                 )
             except Exception as exc:
-                _emit(log, "error", f"Failed to read {svp_path.name}: {exc}")
+                emit_log(log, "error", f"Failed to read {svp_path.name}: {exc}")
                 result.skipped_files.append(svp_path)
                 if progress:
                     progress(int((idx / total) * 100))
@@ -618,7 +617,7 @@ def run_svp_report(
                     )
                     result.png_files.append(png_path)
                     individual_png_by_stem[svp_path.stem] = png_path
-                    _emit(log, "info", f"Saved PNG: {png_path.name}")
+                    emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
                 combined_pdf.savefig(fig, dpi=DPI_DEFAULT)
 
@@ -628,7 +627,7 @@ def run_svp_report(
                         single_pdf.savefig(fig, dpi=DPI_DEFAULT)
                     individual_pdf_files.append(ind_pdf_path)
                     individual_pdf_by_stem[svp_path.stem] = ind_pdf_path
-                    _emit(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
+                    emit_log(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
             finally:
                 plt.close(fig)
 
@@ -645,22 +644,22 @@ def run_svp_report(
     if result.processed_count > 0:
         result.pdf_files.append(combined_pdf_path)
         result.pdf_files.extend(individual_pdf_files)
-        _emit(log, "success", f"Saved combined PDF: {combined_pdf_path}")
+        emit_log(log, "success", f"Saved combined PDF: {combined_pdf_path}")
     elif combined_pdf_path.exists():
         combined_pdf_path.unlink()
 
     if result.processed_count == 0:
         raise RuntimeError("No SVP files were successfully processed.")
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     if config.save_csv:
         csv_path = out_dir / f"{timestamp}_SVP_Statistics.csv"
         df_stats = pd.DataFrame([p.stats.to_csv_row() for p in result.profiles])
         df_stats.to_csv(csv_path, index=False)
         result.csv_file = csv_path
-        _emit(log, "success", f"Saved CSV statistics: {csv_path}")
+        emit_log(log, "success", f"Saved CSV statistics: {csv_path}")
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     if config.save_html:
         include_js: bool | str = True if config.offline_html else "cdn"
         combined_html_path = out_dir / f"{timestamp}_SVP_Report.html"
@@ -669,23 +668,25 @@ def run_svp_report(
             str(combined_html_path), include_plotlyjs=include_js
         )
         result.html_files.append(combined_html_path)
-        _emit(log, "success", f"Saved combined interactive HTML: {combined_html_path}")
+        emit_log(
+            log, "success", f"Saved combined interactive HTML: {combined_html_path}"
+        )
 
         if config.individual_pdfs:
             for profile in result.profiles:
-                _check_cancelled(cancel_event)
+                check_cancelled(cancel_event)
                 html_path = out_dir / f"{profile.source_path.stem}.html"
                 html_fig = make_svp_plotly_figure([profile], title=config.title)
                 html_fig.write_html(str(html_path), include_plotlyjs=include_js)
                 result.html_files.append(html_path)
                 individual_html_by_stem[profile.source_path.stem] = html_path
-            _emit(
+            emit_log(
                 log,
                 "info",
                 f"Saved {len(result.profiles)} individual interactive HTML file(s)",
             )
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     if config.save_map:
         map_html_path = out_dir / f"{timestamp}_SVP_Map.html"
         written_map = write_svp_map_html(
@@ -702,12 +703,12 @@ def run_svp_report(
         )
         if written_map is not None:
             result.map_html_file = written_map
-            _emit(log, "success", f"Saved SVP location map HTML: {written_map}")
+            emit_log(log, "success", f"Saved SVP location map HTML: {written_map}")
 
     if progress:
         progress(100)
 
-    _emit(
+    emit_log(
         log,
         "success",
         f"Done: {result.processed_count} processed, {len(result.skipped_files)} skipped.",

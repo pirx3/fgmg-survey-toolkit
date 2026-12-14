@@ -19,8 +19,9 @@ from plotly.subplots import make_subplots
 from fgmg_survey_toolkit.core.models import (
     VESSEL_LIST,
     LogCallback,
-    OperationCancelledError,
     ProgressCallback,
+    check_cancelled,
+    emit_log,
 )
 from fgmg_survey_toolkit.core.readers.gnss import (
     read_gnss_position_file,
@@ -35,11 +36,13 @@ from fgmg_survey_toolkit.core.reporting import (
     GRID_COLOR,
     add_optional_logos,
     build_pdf_metadata,
+    escape_plotly_html,
     make_timestamp_prefix,
 )
 from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
+    deduplicate_and_sort_timestamps,
     filter_time_window,
     remove_outliers_sigma,
 )
@@ -123,16 +126,6 @@ class HeadingVerificationResult:
     png_file: Path | None = None
     csv_file: Path | None = None
     html_file: Path | None = None
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
 
 
 def calculate_grid_bearing(
@@ -524,7 +517,10 @@ def make_heading_plotly_figure(
     fig.update_xaxes(title_text=f"Time ({stats.time_system_label})", row=3, col=1)
     fig.update_layout(
         title={
-            "text": f"<b>{report_title}</b><br><sup>{subtitle}</sup>",
+            "text": (
+                f"<b>{escape_plotly_html(report_title)}</b>"
+                f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             "x": 0.5,
             "y": 0.98,
             "yref": "container",
@@ -545,10 +541,10 @@ def run_heading_verification(
     cancel_event: threading.Event | None = None,
 ) -> HeadingVerificationResult:
     """Execute dual-antenna GNSS Heading Verification and export PDF, PNG, CSV, and HTML."""
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
 
     if config.heading_adjustment_deg == 0.0:
-        _emit(
+        emit_log(
             log,
             "warning",
             "Antenna Heading adjustment is 0.000° — verify baseline setup!",
@@ -566,7 +562,7 @@ def run_heading_verification(
     if progress:
         progress(20)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     df_vec = read_gnss_position_file(
         config.vector_antenna_path,
         role="Vector_Antenna",
@@ -576,7 +572,7 @@ def run_heading_verification(
     if progress:
         progress(35)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     df_hdg = read_heading_file(
         config.observed_heading_path,
         role="Observed",
@@ -587,7 +583,23 @@ def run_heading_verification(
     if progress:
         progress(50)
 
-    gnss_merged = pd.merge(df_pos, df_vec, on="Datetime", how="inner")
+    df_pos_clean = deduplicate_and_sort_timestamps(
+        df_pos, label=config.position_antenna_path.name, log=log
+    )
+    df_vec_clean = deduplicate_and_sort_timestamps(
+        df_vec, label=config.vector_antenna_path.name, log=log
+    )
+    gnss_merged = (
+        pd.merge(
+            df_pos_clean,
+            df_vec_clean,
+            on="Datetime",
+            how="inner",
+            validate="one_to_one",
+        )
+        .sort_values("Datetime", kind="mergesort")
+        .reset_index(drop=True)
+    )
     if gnss_merged.empty:
         raise ValueError(
             "Position Antenna and Vector Antenna input files have no overlapping timestamps."
@@ -633,7 +645,7 @@ def run_heading_verification(
     outliers_removed = 0
     if config.remove_outliers:
         if config.dynamic:
-            _emit(
+            emit_log(
                 log,
                 "warning",
                 "Skipping absolute UTM position outlier removal in Dynamic Verification mode.",
@@ -655,7 +667,20 @@ def run_heading_verification(
                     "All GNSS observations were removed by outlier filtering."
                 )
 
-    merged = pd.merge(gnss_aligned, df_hdg_aligned, on="Datetime", how="inner")
+    df_hdg_clean = deduplicate_and_sort_timestamps(
+        df_hdg_aligned, label=config.observed_heading_path.name, log=log
+    )
+    merged = (
+        pd.merge(
+            gnss_aligned,
+            df_hdg_clean,
+            on="Datetime",
+            how="inner",
+            validate="one_to_one",
+        )
+        .sort_values("Datetime", kind="mergesort")
+        .reset_index(drop=True)
+    )
     if merged.empty:
         raise ValueError(
             "GNSS baseline and Observed Heading files have no overlapping timestamps. "
@@ -684,7 +709,7 @@ def run_heading_verification(
     if progress:
         progress(65)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     stats = compute_heading_stats(
         merged,
         time_system_label=ts_label,
@@ -692,7 +717,7 @@ def run_heading_verification(
         outliers_removed=outliers_removed,
         log=log,
     )
-    _emit(
+    emit_log(
         log,
         "info",
         f"Matched {stats.observations_count} epochs ({stats.frequency_hz:.2f} Hz, {ts_label}) | "
@@ -717,32 +742,32 @@ def run_heading_verification(
         if config.save_png:
             png_path = pdf_path.with_suffix(".png")
             fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            _emit(log, "info", f"Saved PNG: {png_path.name}")
+            emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
         with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
             pp.savefig(fig, dpi=DPI_DEFAULT)
-        _emit(log, "success", f"Saved Heading PDF: {pdf_path}")
+        emit_log(log, "success", f"Saved Heading PDF: {pdf_path}")
     finally:
         plt.close(fig)
 
     if progress:
         progress(80)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     csv_path: Path | None = None
     if config.save_csv:
         csv_path = pdf_path.with_suffix(".csv")
         merged.to_csv(csv_path, index=False, float_format="%.8f")
-        _emit(log, "success", f"Saved Heading CSV: {csv_path}")
+        emit_log(log, "success", f"Saved Heading CSV: {csv_path}")
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     html_path: Path | None = None
     if config.save_html:
         html_path = pdf_path.with_suffix(".html")
         include_js: bool | str = True if config.offline_html else "cdn"
         html_fig = make_heading_plotly_figure(merged, stats, config)
         html_fig.write_html(str(html_path), include_plotlyjs=include_js)
-        _emit(log, "success", f"Saved interactive HTML: {html_path}")
+        emit_log(log, "success", f"Saved interactive HTML: {html_path}")
 
     if progress:
         progress(100)

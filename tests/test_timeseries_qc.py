@@ -227,6 +227,55 @@ def test_timeseries_qc_overlay_mode_and_sigma_limits(tmp_path: Path) -> None:
     fig = make_timeseries_qc_plotly_figure(ds, res.column_stats, cfg)
     assert fig.layout.barmode == "overlay"
     assert len([t for t in fig.data if t.type == "histogram"]) == 2
+    # Multi-column Overlay must not draw unlabeled single-series σ/Mean annotations across other columns
+    ann_texts = [a.text or "" for a in fig.layout.annotations]
+    assert not any(
+        t.startswith("Mean (") or "+1σ" in t or "+2σ" in t for t in ann_texts
+    )
+
+    # Single-column Overlay DOES draw Mean / ±1σ / ±2σ annotations
+    single_cfg = TimeSeriesQcConfig(
+        input_path=csv_path,
+        output_folder=tmp_path / "out_overlay_single",
+        data_columns=("Roll",),
+        layout_mode="Overlay",
+        show_mean=True,
+        show_1sigma=True,
+        show_2sigma=True,
+        save_csv=False,
+        offline_html=False,
+    )
+    single_res = run_timeseries_qc(single_cfg)
+    single_ds = read_multicol_timeseries(csv_path, data_cols=["Roll"])
+    single_fig = make_timeseries_qc_plotly_figure(
+        single_ds, single_res.column_stats, single_cfg
+    )
+    single_anns = [a.text or "" for a in single_fig.layout.annotations]
+    assert any(t.startswith("Mean (") for t in single_anns)
+
+    # Column headers containing HTML tags / '%' are safely escaped in Plotly title and hovertemplate
+    special_csv = tmp_path / "special.csv"
+    special_csv.write_text(
+        "Datetime,O2 <pct> (%)\n"
+        "2026-09-05 10:00:00,98.1\n"
+        "2026-09-05 10:00:01,98.5\n",
+        encoding="utf-8",
+    )
+    special_cfg = TimeSeriesQcConfig(
+        input_path=special_csv,
+        output_folder=tmp_path / "out_special",
+        title='<script>alert("x")</script>',
+        save_csv=False,
+        offline_html=False,
+    )
+    special_res = run_timeseries_qc(special_cfg)
+    special_ds = read_multicol_timeseries(special_csv)
+    special_fig = make_timeseries_qc_plotly_figure(
+        special_ds, special_res.column_stats, special_cfg
+    )
+    assert "<script>" not in (special_fig.layout.title.text or "")
+    trace0 = next(t for t in special_fig.data if t.type == "scattergl")
+    assert "&lt;pct&gt; (%%)" in (trace0.hovertemplate or "")
 
 
 def test_cli_timeseries_qc_and_cli_builder(tmp_path: Path) -> None:
@@ -256,6 +305,14 @@ def test_cli_timeseries_qc_and_cli_builder(tmp_path: Path) -> None:
     assert cli_res.exit_code == 0, cli_res.output
     assert list(out_dir.glob("*_Data_QC.html"))
     assert list(out_dir.glob("*_QC_Statistics.csv"))
+
+    # Invalid ISO-8601 --start returns clean exit code 1 (no raw traceback)
+    bad_start = runner.invoke(
+        cli_app,
+        ["timeseries-qc", str(csv_path), "--start", "not-a-timestamp"],
+    )
+    assert bad_start.exit_code == 1
+    assert "Invalid ISO-8601 timestamp" in bad_start.output
 
     cmd = build_cli_command(
         "timeseries_qc",
@@ -319,4 +376,16 @@ def test_gui_timeseries_qc_live_column_discovery(tmp_path: Path) -> None:
     assert updated["upper_limit"] == 0.25
     assert updated["layout_mode"] == "Overlay"
 
+    # Saving settings then clearing lower_limit must remove the stale key from QSettings
+    win.current_form.save_settings()
+    win.current_form.set_values({"lower_limit": ""})
+    win.current_form.save_settings()
     win.close()
+
+    settings2 = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    win2 = MainWindow(settings=settings2)
+    win2._tool_list.setCurrentRow(5)
+    restored = win2.current_form.get_values()
+    assert restored["lower_limit"] is None
+    assert restored["upper_limit"] == 0.25
+    win2.close()

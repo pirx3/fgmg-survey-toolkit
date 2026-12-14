@@ -145,6 +145,9 @@ def build_cli_command(
         _add_opt(parts, "--reference-name", values.get("reference_name"))
         _add_opt(parts, "--observed-ts", values.get("observed_time_system"))
         _add_opt(parts, "--reference-ts", values.get("reference_time_system"))
+        leap = values.get("leap_seconds")
+        if project_path is None and leap is not None and int(leap) != 18:
+            parts.extend(["--leap-seconds", str(int(leap))])
         _add_bool(
             parts,
             "--histogram",
@@ -203,6 +206,9 @@ def build_cli_command(
         _add_opt(parts, "--hdg-system", values.get("hdg_system_name"))
         _add_opt(parts, "--reference-ts", values.get("reference_time_system"))
         _add_opt(parts, "--observed-ts", values.get("observed_hdg_time_system"))
+        leap = values.get("leap_seconds")
+        if project_path is None and leap is not None and int(leap) != 18:
+            parts.extend(["--leap-seconds", str(int(leap))])
         _add_bool(parts, "--dynamic", "--static", values.get("dynamic"), default=False)
         _add_bool(
             parts,
@@ -249,6 +255,9 @@ def build_cli_command(
             parts.extend(["--ref-adj", str(values["reference_adjustment"])])
         _add_opt(parts, "--main-ts", values.get("main_time_system"))
         _add_opt(parts, "--ref-ts", values.get("reference_time_system"))
+        leap = values.get("leap_seconds")
+        if project_path is None and leap is not None and int(leap) != 18:
+            parts.extend(["--leap-seconds", str(int(leap))])
         for key, flag, default_val in (
             ("main_header_row", "--main-header-row", 1),
             ("main_value_row", "--main-value-row", 2),

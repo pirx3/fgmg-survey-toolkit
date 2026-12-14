@@ -10,6 +10,7 @@ from typing import Any
 from PySide6.QtCore import QDateTime, QSettings, Qt, QThread, QUrl
 from PySide6.QtGui import (
     QAction,
+    QCloseEvent,
     QColor,
     QDesktopServices,
     QDragEnterEvent,
@@ -707,8 +708,13 @@ class DeclarativeToolForm(QWidget):
         values = self.get_values()
         self._settings.beginGroup(f"tools/{self.tool.tool_id}")
         for param in self.tool.params:
-            if param.persist and values[param.name] is not None:
-                self._settings.setValue(param.name, values[param.name])
+            if not param.persist:
+                continue
+            val = values[param.name]
+            if val is None:
+                self._settings.remove(param.name)
+            else:
+                self._settings.setValue(param.name, val)
         self._settings.endGroup()
 
     def restore_settings(self) -> None:
@@ -1108,13 +1114,39 @@ class MainWindow(QMainWindow):
             updated.save()
             self.append_log("info", f"Updated project settings: {updated.source_path}")
 
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Cooperatively cancel and join any running worker thread before closing."""
+        if self._thread is not None and self._thread.isRunning():
+            if self._worker is not None:
+                self._worker.request_cancel()
+            self._thread.quit()
+            if not self._thread.wait(5000):
+                QMessageBox.warning(
+                    self,
+                    "Processing Still Running",
+                    "A processing task is still shutting down. Please wait a moment and try closing again.",
+                )
+                event.ignore()
+                return
+        super().closeEvent(event)
+
+    def _try_get_current_values(self) -> dict[str, Any] | None:
+        try:
+            return self.current_form.get_values()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Parameter", str(exc))
+            return None
+
     def _save_project(self) -> None:
+        values = self._try_get_current_values()
+        if values is None:
+            return
         if self._project is None:
             self._project = ProjectConfig()
         # Capture current form tool settings before saving
         self._project.update_tool_settings(
             self._current_tool.tool_id,
-            self.current_form.get_values(),
+            values,
             exclude=self._current_tool.project_exclude,
         )
         target = self._project.source_path
@@ -1149,7 +1181,15 @@ class MainWindow(QMainWindow):
         )
 
     def _copy_cli_command(self) -> None:
-        cmd = self.current_cli_command()
+        values = self._try_get_current_values()
+        if values is None:
+            return
+        proj_path = self._project.source_path if self._project is not None else None
+        cmd = build_cli_command(
+            self._current_tool.tool_id,
+            values,
+            project_path=proj_path,
+        )
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(cmd)
@@ -1225,7 +1265,9 @@ class MainWindow(QMainWindow):
 
     def _run_current_tool(self) -> None:
         form = self.current_form
-        values = form.get_values()
+        values = self._try_get_current_values()
+        if values is None:
+            return
 
         missing = [
             p.label

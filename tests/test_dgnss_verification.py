@@ -27,6 +27,7 @@ from fgmg_survey_toolkit.core.readers.gnss import read_gnss_position_file
 from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
+    deduplicate_and_sort_timestamps,
     remove_outliers_sigma,
 )
 from fgmg_survey_toolkit.core.tools.dgnss_verification import (
@@ -34,6 +35,7 @@ from fgmg_survey_toolkit.core.tools.dgnss_verification import (
     run_dgnss_verification,
 )
 from fgmg_survey_toolkit.gui.app import MainWindow
+from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
 
 REAL_FGAU_DIR = Path(
     "/home/paul/Developer/QGIS-Processing-Scripts/test-data/20250612_FGAU_DGPS_HDG_VERIF"
@@ -134,6 +136,41 @@ def test_timeseries_frequency_gaps_alignment_and_outliers() -> None:
     )
     assert removed == 1
     assert len(filtered) == 9
+
+    # Duplicate and unsorted timestamps are deduplicated and sorted cleanly
+    dup_logs: list[tuple[str, str]] = []
+    df_dups = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(
+                [
+                    "2025-06-12 20:00:02",
+                    "2025-06-12 20:00:00",
+                    "2025-06-12 20:00:00",
+                    "2025-06-12 20:00:01",
+                ]
+            ),
+            "val": [3.0, 1.0, 99.0, 2.0],
+        }
+    )
+    cleaned = deduplicate_and_sort_timestamps(
+        df_dups,
+        label="dup.txt",
+        log=lambda lvl, msg: dup_logs.append((lvl, msg)),
+    )
+    assert len(cleaned) == 3
+    assert cleaned["val"].tolist() == [1.0, 2.0, 3.0]
+    assert any(lvl == "warning" and "duplicate" in msg.lower() for lvl, msg in dup_logs)
+
+    # CLI builder emits --leap-seconds when customized without a project file
+    cmd = build_cli_command(
+        "dgnss_verification",
+        {
+            "observed_path": "obs.txt",
+            "reference_path": "ref.pos",
+            "leap_seconds": 19,
+        },
+    )
+    assert "--leap-seconds 19" in cmd
 
 
 def test_gnss_readers_reject_heading_2col_and_read_posmv(tmp_path: Path) -> None:

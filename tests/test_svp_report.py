@@ -17,6 +17,8 @@ from fgmg_survey_toolkit.core.mapping import (
     ESRI_OCEAN_TILE_URL,
     ESRI_STREET_TILE_URL,
     GEBCO_WMS_URL,
+    LEAFLET_CSS_INTEGRITY,
+    LEAFLET_JS_INTEGRITY,
     OPENSEAMAP_TILE_URL,
     build_svp_marker_popup_html,
     make_svp_map_html,
@@ -421,6 +423,8 @@ def test_svp_map_html_layers_popups_sparklines_and_links(tmp_path: Path) -> None
     assert EMODNET_WMS_URL in html_text
     assert GEBCO_WMS_URL in html_text
     assert OPENSEAMAP_TILE_URL in html_text
+    assert LEAFLET_CSS_INTEGRITY in html_text
+    assert LEAFLET_JS_INTEGRITY in html_text
     assert "layers: [esriImageryLayer, openseamapLayer]" in html_text
     assert "tile.openstreetmap.org" not in html_text
     assert "basemaps.cartocdn.com" not in html_text

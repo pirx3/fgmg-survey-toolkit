@@ -13,7 +13,12 @@ from urllib.parse import quote
 import numpy as np
 import pandas as pd
 
-from fgmg_survey_toolkit.core.models import LogCallback, SvpProfile, SvpStats
+from fgmg_survey_toolkit.core.models import (
+    LogCallback,
+    SvpProfile,
+    SvpStats,
+    emit_log,
+)
 from fgmg_survey_toolkit.core.readers.svp import (
     compute_svp_stats,
     decimal_degrees_to_ddm,
@@ -24,7 +29,9 @@ if TYPE_CHECKING:
     from fgmg_survey_toolkit.core.readers.kmall import KmallSensorSeries, KmallSvpCast
 
 LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+LEAFLET_CSS_INTEGRITY = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
 LEAFLET_JS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+LEAFLET_JS_INTEGRITY = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
 OPENSEAMAP_TILE_URL = "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"
 ESRI_OCEAN_TILE_URL = (
     "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/"
@@ -375,11 +382,6 @@ def _base_map_layers_js() -> str:
       }}"""
 
 
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
 def validate_map_coordinate(lat: float | None, lon: float | None) -> tuple[bool, str]:
     """Validate geographic coordinates for map plotting, rejecting null/invalid positions."""
     if lat is None or lon is None:
@@ -679,7 +681,7 @@ def make_svp_map_html(
         ok, reason = validate_map_coordinate(profile.stats.lat, profile.stats.lon)
         if not ok:
             skipped_count += 1
-            _emit(
+            emit_log(
                 log,
                 "warning",
                 f"Map: skipping {profile.stats.filename} ({reason}).",
@@ -691,7 +693,7 @@ def make_svp_map_html(
         )
 
     if not valid_entries:
-        _emit(
+        emit_log(
             log,
             "warning",
             "Map: no SVP profiles have valid non-null coordinates; skipping map HTML output.",
@@ -756,7 +758,7 @@ def make_svp_map_html(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title}</title>
-  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" crossorigin="" />
+  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" integrity="{LEAFLET_CSS_INTEGRITY}" crossorigin="" />
   <style>
 {base_css}
   </style>
@@ -774,7 +776,7 @@ def make_svp_map_html(
     </div>
   </div>
 
-  <script src="{LEAFLET_JS_URL}" crossorigin=""></script>
+  <script src="{LEAFLET_JS_URL}" integrity="{LEAFLET_JS_INTEGRITY}" crossorigin=""></script>
   <script>
     (function () {{
       const CASTS = {markers_json};
@@ -1005,7 +1007,7 @@ def _extract_valid_track_df(
     )
     dropped = int(len(df) - np.sum(valid_mask))
     if dropped > 0:
-        _emit(
+        emit_log(
             log,
             "warning",
             f"Track map: skipped {dropped} null/invalid position epoch(s) in {series.label}.",
@@ -1258,7 +1260,7 @@ def make_kmall_track_map_html(
                     )
 
     if not tracks_payload:
-        _emit(
+        emit_log(
             log,
             "warning",
             "Track map: no KMALL position sensor has valid non-null coordinates; skipping map HTML.",
@@ -1269,7 +1271,7 @@ def make_kmall_track_map_html(
     for cast_idx, cast in enumerate(svp_casts or [], start=1):
         ok, reason = validate_map_coordinate(cast.lat, cast.lon)
         if not ok:
-            _emit(
+            emit_log(
                 log,
                 "warning",
                 f"Track map: skipping KMALL #SVP cast #{cast_idx} ({reason}).",
@@ -1337,7 +1339,7 @@ def make_kmall_track_map_html(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{safe_title}</title>
-  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" crossorigin="" />
+  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" integrity="{LEAFLET_CSS_INTEGRITY}" crossorigin="" />
   <style>
 {base_css}
   </style>
@@ -1354,7 +1356,7 @@ def make_kmall_track_map_html(
     </div>
   </div>
 
-  <script src="{LEAFLET_JS_URL}" crossorigin=""></script>
+  <script src="{LEAFLET_JS_URL}" integrity="{LEAFLET_JS_INTEGRITY}" crossorigin=""></script>
   <script>
     (function () {{
       const DATA = {payload_json};

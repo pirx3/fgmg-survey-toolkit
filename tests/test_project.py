@@ -161,6 +161,9 @@ def test_gui_project_dialog_and_mainwindow_restore(
     win2.show_help_page()
     assert win2._right_stack.currentWidget() is win2._help_page
     help_text = win2._help_page.browser.toPlainText()
+    assert "YYYYMMDD_VESSEL_DGNSS_HDG_VERIF/" in help_text
+    assert "YYYYMMDD_VESSEL_DGNSS_HDG_VERIF_Setup.txt" in help_text
+    assert "DGPS" not in help_text
     assert "01_GNSS_Raw" in help_text
     assert "06_Reports" in help_text
     assert "[[baselines]]" in help_text

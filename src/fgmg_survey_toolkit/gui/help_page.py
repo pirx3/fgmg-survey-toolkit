@@ -36,9 +36,9 @@ SAMPLE_FOLDER_PATHS: tuple[str, ...] = (
     "08_Weather",
 )
 
-SAMPLE_FOLDER_STRUCTURE = """YYYYMMDD_VESSEL_DGPS_HDG_VERIF/
+SAMPLE_FOLDER_STRUCTURE = """YYYYMMDD_VESSEL_DGNSS_HDG_VERIF/
 ├── YYYYMMDD_VESSEL_Project.toml          # FGMG Survey Toolkit project config (shared by GUI & CLI)
-├── YYYYMMDD_VESSEL_DGPS_HDG_VERIF_Setup.txt  # Optional mobilization setup note (importable)
+├── YYYYMMDD_VESSEL_DGNSS_HDG_VERIF_Setup.txt  # Optional mobilization setup note (importable)
 ├── 01_GNSS_Raw/                          # Raw GNSS logs & RINEX exports
 │   ├── TRM-AL_Raw/      TRM-AL_Rinex/
 │   └── TRM-AC_Raw/      TRM-AC_Rinex/
@@ -301,7 +301,7 @@ _HELP_HTML = f"""
 
 <h2>6. Batch CLI Quick Reference</h2>
 <pre># Convert legacy Setup.txt to a TOML project config
-fgmg-survey project import-setup 20260804_ARC_DGPS_HDG_VERIF_Setup.txt -o Arctic_ISPRA.toml
+fgmg-survey project import-setup 20260804_ARC_DGNSS_HDG_VERIF_Setup.txt -o Arctic_ISPRA.toml
 
 # Batch SVP Report on a folder of .unb / .asvp / .s01 / .m1 / .kmall casts
 fgmg-survey svp-report 07_SVP --project-file Arctic_ISPRA.toml --out 06_Reports/SVP

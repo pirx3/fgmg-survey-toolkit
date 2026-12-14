@@ -24,8 +24,9 @@ import pandas as pd
 from fgmg_survey_toolkit.core.geodesy import meridian_convergence_array, wgs84_to_utm
 from fgmg_survey_toolkit.core.models import (
     LogCallback,
-    OperationCancelledError,
     ProgressCallback,
+    check_cancelled,
+    emit_log,
 )
 
 # Common 20-byte KMALL datagram header (EMdgmHeader_def)
@@ -65,15 +66,7 @@ KMALL_HEADING_SENSOR_CHOICES: tuple[str, ...] = (
     "Attitude System 2 (ID 1)",
 )
 
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
+_NULL_COORD_EPS = 1e-9
 
 
 @dataclass(slots=True)
@@ -577,6 +570,7 @@ def read_kmall_bundle(
         int, list[tuple[float, float, float, float, float, float, float]]
     ] = {}
     spo_active_flags: dict[int, bool] = {}
+    spo_null_skipped: dict[int, int] = {}
 
     skm_chunks: dict[
         int, list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]
@@ -590,9 +584,9 @@ def read_kmall_bundle(
 
     total_files = len(files)
     for file_idx, kmall_path in enumerate(files, start=1):
-        _check_cancelled(cancel_event)
+        check_cancelled(cancel_event)
         file_size = kmall_path.stat().st_size
-        _emit(
+        emit_log(
             log,
             "info",
             f"[{file_idx}/{total_files}] Scanning {kmall_path.name} ({file_size / 1e6:.1f} MB)",
@@ -609,7 +603,7 @@ def read_kmall_bundle(
                     _HDR_STRUCT.unpack(hdr)
                 )
                 if num_bytes < 20 or pos + num_bytes > file_size:
-                    _emit(
+                    emit_log(
                         log,
                         "warning",
                         f"Stopping at truncated datagram in {kmall_path.name} (offset {pos}).",
@@ -619,8 +613,9 @@ def read_kmall_bundle(
                 if dgm_type == b"#IIP" and not installation.system_model:
                     body = fh.read(num_bytes - 20)
                     if len(body) > 12:
+                        txt_end = max(12, len(body) - 4)
                         txt = (
-                            body[12:]
+                            body[12:txt_end]
                             .split(b"\x00", 1)[0]
                             .decode("latin1", errors="replace")
                         )
@@ -736,7 +731,15 @@ def read_kmall_bundle(
                             t_s, t_ns, fq, lat, lon, sog, cog, h_ell = (
                                 _SPO_DATA_STRUCT.unpack_from(body, n_cmn)
                             )
-                            if (
+                            is_null_island = (
+                                abs(lat) < _NULL_COORD_EPS
+                                and abs(lon) < _NULL_COORD_EPS
+                            )
+                            if is_null_island:
+                                spo_null_skipped[int(s_sys)] = (
+                                    spo_null_skipped.get(int(s_sys), 0) + 1
+                                )
+                            elif (
                                 np.isfinite(lat)
                                 and np.isfinite(lon)
                                 and abs(lat) <= 90.0
@@ -813,7 +816,14 @@ def read_kmall_bundle(
         if progress:
             progress(int((file_idx / total_files) * 75))
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
+
+    for s_sys, skipped_n in sorted(spo_null_skipped.items()):
+        emit_log(
+            log,
+            "warning",
+            f"KMALL #SPO sensor ID {s_sys}: skipped {skipped_n} null (0.0, 0.0) position epoch(s).",
+        )
 
     # Assemble Position Series per sensorSystem
     position_series: dict[int, KmallSensorSeries] = {}
@@ -866,7 +876,7 @@ def read_kmall_bundle(
             data=df_pos,
         )
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
 
     # Assemble Heading / Attitude Series per sensorSystem
     heading_series: dict[int, KmallSensorSeries] = {}
@@ -1023,7 +1033,7 @@ def read_kmall_position_df(
         log=log,
     )
     chosen = select_kmall_sensor(bundle.position_series, sensor, kind="position")
-    _emit(
+    emit_log(
         log,
         "info",
         f"Selected KMALL {role} position sensor: {chosen.label} "
@@ -1041,8 +1051,8 @@ def read_kmall_position_df(
         lat_arr = df["Lat"].to_numpy(dtype=float)
         lon_arr = df["Lon"].to_numpy(dtype=float)
         conv, _epsg, zone = meridian_convergence_array(lat_arr, lon_arr)
-        out[f"LAT_{role}"] = lat_arr
-        out[f"LON_{role}"] = lon_arr
+        out[f"Lat_{role}"] = lat_arr
+        out[f"Lon_{role}"] = lon_arr
         out[f"UTMZONE_{role}"] = zone
         out[f"MERIDIAN_CONVERGENCE_{role}"] = conv
     return out
@@ -1066,7 +1076,7 @@ def read_kmall_heading_df(
         log=log,
     )
     chosen = select_kmall_sensor(bundle.heading_series, sensor, kind="heading")
-    _emit(
+    emit_log(
         log,
         "info",
         f"Selected KMALL heading sensor: {chosen.label} "

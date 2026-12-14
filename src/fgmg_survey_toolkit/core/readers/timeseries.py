@@ -106,32 +106,16 @@ def read_generic_timeseries(
         log: Optional callback for info/warning messages.
     """
     file_path = Path(path)
-    if not file_path.is_file():
-        raise FileNotFoundError(f"Input file not found: {file_path}")
-    if value_start_row < 1:
-        raise ValueError("value_start_row must be >= 1.")
     if datetime_col < 1 or value_col < 1:
         raise ValueError("datetime_col and value_col must be >= 1.")
     if datetime_col == value_col:
         raise ValueError("datetime_col and value_col cannot be the same column.")
 
-    lines = file_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    if len(lines) < value_start_row:
-        raise ValueError(
-            f"File '{file_path.name}' has only {len(lines)} line(s); "
-            f"cannot start reading data at row {value_start_row}."
-        )
-
-    header_line = lines[header_row - 1] if 1 <= header_row <= len(lines) else ""
-    sample_data_lines = [
-        ln for ln in lines[value_start_row - 1 : value_start_row + 9] if ln.strip()
-    ]
-    detected_sep = (
-        separator
-        if separator is not None
-        else _detect_delimiter(
-            ([header_line] if header_line.strip() else []) + sample_data_lines
-        )
+    _detected_sep, raw_headers, read_sep = _prepare_ascii_layout(
+        file_path,
+        header_row=header_row,
+        value_start_row=value_start_row,
+        separator=separator,
     )
 
     dt_idx = datetime_col - 1
@@ -139,19 +123,18 @@ def read_generic_timeseries(
     max_idx = max(dt_idx, val_idx)
 
     # Extract value column label from header row if available
-    raw_value_label = "Value"
-    if header_line.strip():
-        header_tokens = _split_line(header_line, detected_sep)
-        if val_idx < len(header_tokens) and header_tokens[val_idx]:
-            raw_value_label = header_tokens[val_idx]
+    raw_value_label = (
+        raw_headers[val_idx]
+        if val_idx < len(raw_headers) and raw_headers[val_idx]
+        else "Value"
+    )
 
-    read_sep = detected_sep if detected_sep is not None else r"\s+"
     df_raw = pd.read_csv(
         file_path,
-        skiprows=range(0, value_start_row - 1),
+        skiprows=value_start_row - 1,
         header=None,
         sep=read_sep,
-        engine="python",
+        engine="python" if len(read_sep) > 1 else "c",
     )
 
     if df_raw.shape[1] <= max_idx:
@@ -350,16 +333,14 @@ def _prepare_ascii_layout(
     return detected_sep, raw_headers, read_sep
 
 
-def inspect_tabular_ascii(
-    path: Path,
+def _inspect_with_layout(
+    file_path: Path,
     *,
-    header_row: int = 1,
-    value_start_row: int = 2,
-    separator: str | None = None,
+    header_row: int,
+    value_start_row: int,
+    separator: str | None,
     sample_rows: int = 30,
-) -> TabularAsciiPreview:
-    """Inspect a delimited ASCII/CSV file to discover column names, datetime column, and numeric columns."""
-    file_path = Path(path)
+) -> tuple[TabularAsciiPreview, list[str], str]:
     detected_sep, raw_headers, read_sep = _prepare_ascii_layout(
         file_path,
         header_row=header_row,
@@ -369,11 +350,11 @@ def inspect_tabular_ascii(
 
     df_sample = pd.read_csv(
         file_path,
-        skiprows=range(0, value_start_row - 1),
+        skiprows=value_start_row - 1,
         nrows=sample_rows,
         header=None,
         sep=read_sep,
-        engine="python",
+        engine="python" if len(read_sep) > 1 else "c",
     )
     ncols = df_sample.shape[1]
     col_names = _make_unique_column_names(raw_headers, ncols)
@@ -395,7 +376,7 @@ def inspect_tabular_ascii(
         if int(parsed_num.notna().sum()) > 0:
             numeric_cols.append(name)
 
-    return TabularAsciiPreview(
+    preview = TabularAsciiPreview(
         source_path=file_path,
         columns=col_names,
         detected_datetime_col=dt_col,
@@ -403,6 +384,26 @@ def inspect_tabular_ascii(
         detected_delimiter=detected_sep,
         sample_row_count=len(df_sample),
     )
+    return preview, raw_headers, read_sep
+
+
+def inspect_tabular_ascii(
+    path: Path,
+    *,
+    header_row: int = 1,
+    value_start_row: int = 2,
+    separator: str | None = None,
+    sample_rows: int = 30,
+) -> TabularAsciiPreview:
+    """Inspect a delimited ASCII/CSV file to discover column names, datetime column, and numeric columns."""
+    preview, _raw_headers, _read_sep = _inspect_with_layout(
+        Path(path),
+        header_row=header_row,
+        value_start_row=value_start_row,
+        separator=separator,
+        sample_rows=sample_rows,
+    )
+    return preview
 
 
 def read_multicol_timeseries(
@@ -419,13 +420,7 @@ def read_multicol_timeseries(
 ) -> MultiColTimeSeries:
     """Read a delimited ASCII/CSV time-series file with a datetime column and one or more numeric columns."""
     file_path = Path(path)
-    preview = inspect_tabular_ascii(
-        file_path,
-        header_row=header_row,
-        value_start_row=value_start_row,
-        separator=separator,
-    )
-    _detected_sep, raw_headers, read_sep = _prepare_ascii_layout(
+    preview, raw_headers, read_sep = _inspect_with_layout(
         file_path,
         header_row=header_row,
         value_start_row=value_start_row,
@@ -434,10 +429,10 @@ def read_multicol_timeseries(
 
     df_raw = pd.read_csv(
         file_path,
-        skiprows=range(0, value_start_row - 1),
+        skiprows=value_start_row - 1,
         header=None,
         sep=read_sep,
-        engine="python",
+        engine="python" if len(read_sep) > 1 else "c",
     )
     if df_raw.empty:
         raise ValueError(f"No data rows found in '{file_path.name}'.")

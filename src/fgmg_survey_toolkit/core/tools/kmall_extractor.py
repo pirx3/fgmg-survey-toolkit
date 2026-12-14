@@ -14,13 +14,17 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from fgmg_survey_toolkit.core.mapping import write_kmall_track_map_html
-from fgmg_survey_toolkit.core.models import LogCallback, ProgressCallback
+from fgmg_survey_toolkit.core.models import LogCallback, ProgressCallback, emit_log
 from fgmg_survey_toolkit.core.readers.kmall import (
     KmallInstallationInfo,
     KmallSensorSeries,
     read_kmall_bundle,
 )
-from fgmg_survey_toolkit.core.reporting import COLOR_SV
+from fgmg_survey_toolkit.core.reporting import (
+    COLOR_SV,
+    escape_plotly_hover,
+    escape_plotly_html,
+)
 from fgmg_survey_toolkit.core.runtime_report import write_runtime_parameters_reports
 
 _MOTION_SENSOR_COLORS: tuple[str, ...] = (
@@ -31,11 +35,6 @@ _MOTION_SENSOR_COLORS: tuple[str, ...] = (
     "#dc2626",
 )
 _MAX_MOTION_PLOT_POINTS = 250_000
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
 
 
 def _slug(text: str) -> str:
@@ -192,6 +191,7 @@ def make_kmall_motion_plotly_figure(
             plot_df = df.iloc[idxs]
 
         times = pd.to_datetime(plot_df["Datetime"])
+        safe_sensor_hover = escape_plotly_hover(sensor_name)
         trace_indices: list[int] = []
         for col, unit, row_idx in channels:
             trace_indices.append(len(fig.data))
@@ -209,7 +209,7 @@ def make_kmall_motion_plotly_figure(
                         "dash": dash,
                     },
                     hovertemplate=(
-                        f"{sensor_name}<br>{col}: %{{y:+.3f}} {unit}<extra></extra>"
+                        f"{safe_sensor_hover}<br>{col}: %{{y:+.3f}} {unit}<extra></extra>"
                     ),
                 ),
                 row=row_idx,
@@ -307,7 +307,10 @@ def make_kmall_motion_plotly_figure(
 
     fig.update_layout(
         title={
-            "text": f"<b>{title}</b><br><sup>{subtitle}</sup>",
+            "text": (
+                f"<b>{escape_plotly_html(title)}</b>"
+                f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             "x": 0.5,
             "y": 0.985,
             "yref": "container",
@@ -382,7 +385,7 @@ def run_kmall_extractor(
     # 1. SVP casts -> .asvp (+ full CTD CSV if Temp/Salinity present)
     if config.extract_svp:
         if not bundle.svp_casts:
-            _emit(log, "warning", "No #SVP profiles found in input KMALL file(s).")
+            emit_log(log, "warning", "No #SVP profiles found in input KMALL file(s).")
             summary_lines.append("SVP Profiles: 0 found")
         else:
             for idx, cast in enumerate(bundle.svp_casts, start=1):
@@ -394,7 +397,7 @@ def run_kmall_extractor(
                 asvp_path = out_dir / f"{idx:03d}_{base_prefix}_{ts_tag}.asvp"
                 asvp_path.write_text(cast.format_asvp(), encoding="utf-8")
                 result.svp_files.append(asvp_path)
-                _emit(
+                emit_log(
                     log,
                     "success",
                     f"Saved SVP ({len(cast.data)} pts, {cast.sensor_format}): {asvp_path.name}",
@@ -415,7 +418,7 @@ def run_kmall_extractor(
     # 2. Position (#SPO) -> Qinsy-ready 3-col UTM TXT + full Lat/Lon/UTM metadata CSV
     if config.extract_position:
         if not bundle.position_series:
-            _emit(
+            emit_log(
                 log, "warning", "No #SPO position records found in input KMALL file(s)."
             )
             summary_lines.append("Position Sensors: 0 found")
@@ -439,7 +442,7 @@ def run_kmall_extractor(
                 )
                 qinsy_df.to_csv(qinsy_path, index=False)
                 result.position_files.append(qinsy_path)
-                _emit(
+                emit_log(
                     log,
                     "success",
                     f"Saved Position [{series.label}, {role_tag}] ({len(df)} epochs): {qinsy_path.name}",
@@ -475,7 +478,7 @@ def run_kmall_extractor(
     # 3. Heading & Motion (#SKM) -> Heading .txt, Motion (Roll/Pitch/Heave) .txt, and full Attitude CSV
     if config.extract_heading or config.extract_motion:
         if not bundle.heading_series:
-            _emit(
+            emit_log(
                 log,
                 "warning",
                 "No #SKM heading/motion records found in input KMALL file(s).",
@@ -505,7 +508,7 @@ def run_kmall_extractor(
                     )
                     hdg_df.to_csv(hdg_path, index=False)
                     result.heading_files.append(hdg_path)
-                    _emit(
+                    emit_log(
                         log,
                         "success",
                         f"Saved Heading [{series.label}, {role_tag}] ({len(df)} epochs): {hdg_path.name}",
@@ -529,7 +532,7 @@ def run_kmall_extractor(
                     )
                     mot_df.to_csv(mot_path, index=False)
                     result.motion_files.append(mot_path)
-                    _emit(
+                    emit_log(
                         log,
                         "success",
                         f"Saved Motion [{series.label}, {role_tag}] ({len(df)} epochs): {mot_path.name}",
@@ -574,7 +577,7 @@ def run_kmall_extractor(
         if written_map is not None:
             result.map_html_file = written_map
             summary_lines.append(f"Track Map HTML: {written_map.name}")
-            _emit(log, "success", f"Saved vessel track map HTML: {written_map}")
+            emit_log(log, "success", f"Saved vessel track map HTML: {written_map}")
 
     # 5. Interactive Motion Time-Series HTML (Roll, Pitch, Heave)
     if config.save_motion_html and config.extract_motion and bundle.heading_series:
@@ -592,7 +595,7 @@ def run_kmall_extractor(
             motion_fig.write_html(str(motion_html_path), include_plotlyjs=include_js)
             result.motion_html_file = motion_html_path
             summary_lines.append(f"Motion Plot HTML: {motion_html_path.name}")
-            _emit(
+            emit_log(
                 log,
                 "success",
                 f"Saved interactive motion plot HTML: {motion_html_path}",
@@ -601,7 +604,7 @@ def run_kmall_extractor(
     # 6. MBS Runtime Parameters (#IOP) -> HTML + Markdown reports
     if config.extract_runtime:
         if bundle.runtime_summary is None or not bundle.runtime_summary.intervals:
-            _emit(
+            emit_log(
                 log,
                 "warning",
                 "No #IOP runtime parameter records found in input KMALL file(s).",
@@ -625,7 +628,7 @@ def run_kmall_extractor(
                 f"{len(rt.changing_param_keys)} changed / {len(rt.constant_params)} constant "
                 f"-> {rt_html.name}, {rt_md.name}"
             )
-            _emit(
+            emit_log(
                 log,
                 "success",
                 f"Saved MBS runtime parameters ({len(rt.intervals)} interval(s), "
@@ -639,7 +642,7 @@ def run_kmall_extractor(
     if progress:
         progress(100)
 
-    _emit(
+    emit_log(
         log,
         "success",
         f"KMALL extraction complete: {len(result.svp_files)} SVP, "

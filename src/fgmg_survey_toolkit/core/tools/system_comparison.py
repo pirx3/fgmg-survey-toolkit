@@ -19,8 +19,9 @@ from plotly.subplots import make_subplots
 from fgmg_survey_toolkit.core.models import (
     VESSEL_LIST,
     LogCallback,
-    OperationCancelledError,
     ProgressCallback,
+    check_cancelled,
+    emit_log,
 )
 from fgmg_survey_toolkit.core.readers.timeseries import read_generic_timeseries
 from fgmg_survey_toolkit.core.reporting import (
@@ -32,11 +33,13 @@ from fgmg_survey_toolkit.core.reporting import (
     GRID_COLOR,
     add_optional_logos,
     build_pdf_metadata,
+    escape_plotly_html,
     make_timestamp_prefix,
 )
 from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
+    deduplicate_and_sort_timestamps,
     filter_time_window,
     remove_outliers_sigma,
 )
@@ -129,16 +132,6 @@ class SystemComparisonResult:
     png_file: Path | None = None
     csv_file: Path | None = None
     html_file: Path | None = None
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
 
 
 def compute_system_comparison_stats(
@@ -474,7 +467,10 @@ def make_system_comparison_plotly_figure(
     fig.update_xaxes(title_text=f"Time ({stats.time_system_label})", row=3, col=1)
     fig.update_layout(
         title={
-            "text": f"<b>{title}</b><br><sup>{subtitle}</sup>",
+            "text": (
+                f"<b>{escape_plotly_html(title)}</b>"
+                f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             "x": 0.5,
             "y": 0.98,
             "yref": "container",
@@ -495,7 +491,7 @@ def run_system_comparison(
     cancel_event: threading.Event | None = None,
 ) -> SystemComparisonResult:
     """Compare two generic ASCII/CSV time-series files and export PDF, PNG, CSV, and HTML."""
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
 
     out_dir = Path(config.output_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -512,7 +508,7 @@ def run_system_comparison(
     if progress:
         progress(20)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     ref_series = read_generic_timeseries(
         config.reference_path,
         role="Reference",
@@ -525,7 +521,7 @@ def run_system_comparison(
     if progress:
         progress(40)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     df_main, df_ref, ts_label = align_time_systems(
         main_series.data,
         config.main_time_system,
@@ -539,8 +535,24 @@ def run_system_comparison(
     df_ref["Value_Reference"] = df_ref["Value_Reference"] + float(
         config.reference_adjustment
     )
+    df_main_clean = deduplicate_and_sort_timestamps(
+        df_main, label=config.main_path.name, log=log
+    )
+    df_ref_clean = deduplicate_and_sort_timestamps(
+        df_ref, label=config.reference_path.name, log=log
+    )
 
-    merged = pd.merge(df_main, df_ref, on="Datetime", how="inner")
+    merged = (
+        pd.merge(
+            df_main_clean,
+            df_ref_clean,
+            on="Datetime",
+            how="inner",
+            validate="one_to_one",
+        )
+        .sort_values("Datetime", kind="mergesort")
+        .reset_index(drop=True)
+    )
     if merged.empty:
         raise ValueError(
             "Main and Reference files have no overlapping timestamps. "
@@ -573,7 +585,7 @@ def run_system_comparison(
     if progress:
         progress(60)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     stats = compute_system_comparison_stats(
         merged,
         time_system_label=ts_label,
@@ -581,7 +593,7 @@ def run_system_comparison(
         outliers_removed=outliers_removed,
         log=log,
     )
-    _emit(
+    emit_log(
         log,
         "info",
         f"Matched {stats.observations_count} epochs ({stats.frequency_hz:.2f} Hz, {ts_label}) | "
@@ -605,32 +617,32 @@ def run_system_comparison(
         if config.save_png:
             png_path = pdf_path.with_suffix(".png")
             fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            _emit(log, "info", f"Saved PNG: {png_path.name}")
+            emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
         with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
             pp.savefig(fig, dpi=DPI_DEFAULT)
-        _emit(log, "success", f"Saved System Comparison PDF: {pdf_path}")
+        emit_log(log, "success", f"Saved System Comparison PDF: {pdf_path}")
     finally:
         plt.close(fig)
 
     if progress:
         progress(80)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     csv_path: Path | None = None
     if config.save_csv:
         csv_path = pdf_path.with_suffix(".csv")
         merged.to_csv(csv_path, index=False, float_format="%.8f")
-        _emit(log, "success", f"Saved System Comparison CSV: {csv_path}")
+        emit_log(log, "success", f"Saved System Comparison CSV: {csv_path}")
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     html_path: Path | None = None
     if config.save_html:
         html_path = pdf_path.with_suffix(".html")
         include_js: bool | str = True if config.offline_html else "cdn"
         html_fig = make_system_comparison_plotly_figure(merged, stats, config)
         html_fig.write_html(str(html_path), include_plotlyjs=include_js)
-        _emit(log, "success", f"Saved interactive HTML: {html_path}")
+        emit_log(log, "success", f"Saved interactive HTML: {html_path}")
 
     if progress:
         progress(100)

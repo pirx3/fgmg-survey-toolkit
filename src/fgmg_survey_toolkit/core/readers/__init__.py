@@ -1,4 +1,4 @@
-"""Pure-Python data readers for hydrographic SVP and GNSS/time-series file formats."""
+"""Pure-Python data readers for hydrographic SVP, KMALL, weather, and GNSS/time-series formats."""
 
 from fgmg_survey_toolkit.core.readers.gnss import (
     read_gnss_position_file,
@@ -7,6 +7,24 @@ from fgmg_survey_toolkit.core.readers.gnss import (
     read_nrcan_pos,
     read_posmv_txt,
     read_qinsy_gnss_txt,
+)
+from fgmg_survey_toolkit.core.readers.kmall import (
+    KMALL_HEADING_SENSOR_CHOICES,
+    KMALL_POSITION_SENSOR_CHOICES,
+    KmallExtractionBundle,
+    KmallInstallationInfo,
+    KmallRuntimeInterval,
+    KmallRuntimeSummary,
+    KmallSensorMeta,
+    KmallSensorSeries,
+    KmallSvpCast,
+    discover_kmall_files,
+    parse_iop_text,
+    read_kmall_bundle,
+    read_kmall_heading_df,
+    read_kmall_position_df,
+    read_kmall_svp_casts,
+    select_kmall_sensor,
 )
 from fgmg_survey_toolkit.core.readers.svp import (
     SUPPORTED_SVP_EXTENSIONS,
@@ -23,7 +41,11 @@ from fgmg_survey_toolkit.core.readers.svp import (
 )
 from fgmg_survey_toolkit.core.readers.timeseries import (
     GenericSeriesData,
+    MultiColTimeSeries,
+    TabularAsciiPreview,
+    inspect_tabular_ascii,
     read_generic_timeseries,
+    read_multicol_timeseries,
 )
 from fgmg_survey_toolkit.core.readers.weather import (
     COMPASS_16_DEGREES,
@@ -35,23 +57,43 @@ __all__ = [
     "COMPASS_16_DEGREES",
     "COMPASS_16_LABELS",
     "GenericSeriesData",
+    "KMALL_HEADING_SENSOR_CHOICES",
+    "KMALL_POSITION_SENSOR_CHOICES",
+    "KmallExtractionBundle",
+    "KmallInstallationInfo",
+    "KmallRuntimeInterval",
+    "KmallRuntimeSummary",
+    "KmallSensorMeta",
+    "KmallSensorSeries",
+    "KmallSvpCast",
+    "MultiColTimeSeries",
     "SUPPORTED_SVP_EXTENSIONS",
+    "TabularAsciiPreview",
     "compute_svp_stats",
     "decimal_degrees_to_ddm",
+    "discover_kmall_files",
     "discover_svp_files",
     "extract_probe_type",
     "extract_profile_number",
+    "inspect_tabular_ascii",
+    "parse_iop_text",
     "read_asvp_file",
     "read_bol_weather_excel",
     "read_generic_timeseries",
     "read_gnss_position_file",
     "read_heading_file",
     "read_ie_epochs_txt",
+    "read_kmall_bundle",
+    "read_kmall_heading_df",
+    "read_kmall_position_df",
+    "read_kmall_svp_casts",
     "read_m1_file",
+    "read_multicol_timeseries",
     "read_nrcan_pos",
     "read_posmv_txt",
     "read_qinsy_gnss_txt",
     "read_s01_file",
     "read_svp_file",
     "read_unb_file",
+    "select_kmall_sensor",
 ]

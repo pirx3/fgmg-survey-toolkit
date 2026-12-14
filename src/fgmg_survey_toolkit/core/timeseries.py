@@ -139,6 +139,25 @@ def align_time_systems(
     return obs_df, ref_df, "GPS Time"
 
 
+def deduplicate_and_sort_timestamps(
+    df: pd.DataFrame,
+    *,
+    label: str = "",
+    log: LogCallback | None = None,
+) -> pd.DataFrame:
+    """Drop duplicate `Datetime` epochs (keeping first) and sort chronologically."""
+    if df.empty or "Datetime" not in df.columns:
+        return df.copy()
+    dups = int(df["Datetime"].duplicated(keep="first").sum())
+    out = df
+    if dups > 0:
+        if log is not None:
+            target = f" in {label}" if label else ""
+            log("warning", f"Dropped {dups} duplicate timestamp(s){target}.")
+        out = out.drop_duplicates(subset=["Datetime"], keep="first")
+    return out.sort_values("Datetime", kind="mergesort").reset_index(drop=True)
+
+
 def filter_time_window(
     df: pd.DataFrame,
     *,

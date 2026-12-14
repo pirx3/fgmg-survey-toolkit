@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,16 @@ def make_timestamp_prefix(now: datetime | None = None) -> str:
     """Return standard YYMMDD_HHMMSS output filename prefix."""
     dt = now or datetime.now()
     return dt.strftime("%y%m%d_%H%M%S")
+
+
+def escape_plotly_html(value: object) -> str:
+    """Escape HTML-significant characters for Plotly layout titles and labels."""
+    return html.escape(str(value), quote=True)
+
+
+def escape_plotly_hover(value: object) -> str:
+    """Escape HTML entities and `%` tokens for literal display inside Plotly hovertemplates."""
+    return html.escape(str(value), quote=True).replace("%", "%%")
 
 
 def build_pdf_metadata(

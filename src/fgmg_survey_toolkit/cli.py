@@ -76,6 +76,14 @@ def _opt_path(value: str | Path | None) -> Path | None:
     return Path(text) if text else None
 
 
+def _pick(cli_val: Any, defaults: dict[str, Any], key: str, fallback: Any) -> Any:
+    if cli_val is not None:
+        return cli_val
+    if key in defaults and defaults[key] not in (None, ""):
+        return defaults[key]
+    return fallback
+
+
 @app.command("svp-report")
 def svp_report_cmd(
     input_path: Annotated[
@@ -196,13 +204,6 @@ def svp_report_cmd(
     if preset is not None:
         defaults.update(SvpReportConfig.load_preset(preset))
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     default_out = (
         input_path / "svp_output"
         if input_path.is_dir()
@@ -211,26 +212,30 @@ def svp_report_cmd(
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (out or proj_out or default_out).resolve()
 
-    resolved_max_depth = _pick(max_depth, "max_depth", None)
+    resolved_max_depth = _pick(max_depth, defaults, "max_depth", None)
     if resolved_max_depth is not None and float(resolved_max_depth) <= 0:
         resolved_max_depth = None
 
     config = SvpReportConfig(
         input_path=input_path,
         output_folder=output_folder,
-        vessel=str(_pick(vessel, "vessel", VESSEL_LIST[0])),
-        project_name=str(_pick(project, "project_name", "")),
-        client_name=str(_pick(client, "client_name", "")),
-        title=str(_pick(title, "title", "Sound Velocity Profile Report")),
-        company_logo=_opt_path(_pick(company_logo, "company_logo", None)),
-        client_logo=_opt_path(_pick(client_logo, "client_logo", None)),
-        individual_pdfs=bool(_pick(individual_pdfs, "individual_pdfs", False)),
-        save_png=bool(_pick(png, "save_png", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        save_html=bool(_pick(html, "save_html", True)),
-        save_map=bool(_pick(save_map, "save_map", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
-        remove_zero_depth=bool(_pick(remove_zero_depth, "remove_zero_depth", True)),
+        vessel=str(_pick(vessel, defaults, "vessel", VESSEL_LIST[0])),
+        project_name=str(_pick(project, defaults, "project_name", "")),
+        client_name=str(_pick(client, defaults, "client_name", "")),
+        title=str(_pick(title, defaults, "title", "Sound Velocity Profile Report")),
+        company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
+        client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
+        individual_pdfs=bool(
+            _pick(individual_pdfs, defaults, "individual_pdfs", False)
+        ),
+        save_png=bool(_pick(png, defaults, "save_png", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        save_html=bool(_pick(html, defaults, "save_html", True)),
+        save_map=bool(_pick(save_map, defaults, "save_map", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
+        remove_zero_depth=bool(
+            _pick(remove_zero_depth, defaults, "remove_zero_depth", True)
+        ),
         max_depth=float(resolved_max_depth) if resolved_max_depth is not None else None,
     )
 
@@ -365,19 +370,12 @@ def svp_compare_cmd(
         proj_cfg = ProjectConfig.load(project_file)
         defaults.update(proj_cfg.get_tool_settings("svp_comparison"))
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (
         out or proj_out or (primary_file.parent / "svp_comparison")
     ).resolve()
 
-    resolved_max_depth = _pick(max_depth, "max_depth", None)
+    resolved_max_depth = _pick(max_depth, defaults, "max_depth", None)
     if resolved_max_depth is not None and float(resolved_max_depth) <= 0:
         resolved_max_depth = None
 
@@ -385,18 +383,20 @@ def svp_compare_cmd(
         primary_path=primary_file,
         secondary_path=secondary_file,
         output_folder=output_folder,
-        vessel=str(_pick(vessel, "vessel", VESSEL_LIST[0])),
-        project_name=str(_pick(project, "project_name", "")),
-        client_name=str(_pick(client, "client_name", "")),
-        title=str(_pick(title, "title", "Sound Velocity Profile Comparison")),
-        company_logo=_opt_path(_pick(company_logo, "company_logo", None)),
-        client_logo=_opt_path(_pick(client_logo, "client_logo", None)),
-        plot_residuals=bool(_pick(residuals, "plot_residuals", True)),
-        save_png=bool(_pick(png, "save_png", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        save_html=bool(_pick(html, "save_html", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
-        remove_zero_depth=bool(_pick(remove_zero_depth, "remove_zero_depth", True)),
+        vessel=str(_pick(vessel, defaults, "vessel", VESSEL_LIST[0])),
+        project_name=str(_pick(project, defaults, "project_name", "")),
+        client_name=str(_pick(client, defaults, "client_name", "")),
+        title=str(_pick(title, defaults, "title", "Sound Velocity Profile Comparison")),
+        company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
+        client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
+        plot_residuals=bool(_pick(residuals, defaults, "plot_residuals", True)),
+        save_png=bool(_pick(png, defaults, "save_png", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        save_html=bool(_pick(html, defaults, "save_html", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
+        remove_zero_depth=bool(
+            _pick(remove_zero_depth, defaults, "remove_zero_depth", True)
+        ),
         max_depth=float(resolved_max_depth) if resolved_max_depth is not None else None,
     )
 
@@ -574,13 +574,6 @@ def dgnss_verify_cmd(
         proj_cfg = ProjectConfig.load(project_file)
         defaults.update(proj_cfg.get_tool_settings("dgnss_verification"))
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (
         out or proj_out or (observed_file.parent / "dgnss_verification")
@@ -590,33 +583,41 @@ def dgnss_verify_cmd(
         observed_path=observed_file,
         reference_path=reference_file,
         output_folder=output_folder,
-        observed_name=str(_pick(observed_name, "observed_name", "Observed GNSS")),
-        reference_name=str(
-            _pick(reference_name, "reference_name", "Reference GNSS PPP")
+        observed_name=str(
+            _pick(observed_name, defaults, "observed_name", "Observed GNSS")
         ),
-        observed_time_system=str(_pick(observed_ts, "observed_time_system", "UTC")),
-        reference_time_system=str(_pick(reference_ts, "reference_time_system", "GPS")),
-        vessel=str(_pick(vessel, "vessel", VESSEL_LIST[0])),
-        location=str(_pick(location, "location", "")),
-        project_name=str(_pick(project, "project_name", "")),
-        client_name=str(_pick(client, "client_name", "")),
-        company_logo=_opt_path(_pick(company_logo, "company_logo", None)),
-        client_logo=_opt_path(_pick(client_logo, "client_logo", None)),
-        dynamic=bool(_pick(dynamic, "dynamic", False)),
-        include_histogram=bool(_pick(histogram, "include_histogram", False)),
-        plot_margin=float(_pick(plot_margin, "plot_margin", 0.1)),
-        leap_seconds=int(_pick(leap_seconds, "leap_seconds", 18)),
+        reference_name=str(
+            _pick(reference_name, defaults, "reference_name", "Reference GNSS PPP")
+        ),
+        observed_time_system=str(
+            _pick(observed_ts, defaults, "observed_time_system", "UTC")
+        ),
+        reference_time_system=str(
+            _pick(reference_ts, defaults, "reference_time_system", "GPS")
+        ),
+        vessel=str(_pick(vessel, defaults, "vessel", VESSEL_LIST[0])),
+        location=str(_pick(location, defaults, "location", "")),
+        project_name=str(_pick(project, defaults, "project_name", "")),
+        client_name=str(_pick(client, defaults, "client_name", "")),
+        company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
+        client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
+        dynamic=bool(_pick(dynamic, defaults, "dynamic", False)),
+        include_histogram=bool(_pick(histogram, defaults, "include_histogram", False)),
+        plot_margin=float(_pick(plot_margin, defaults, "plot_margin", 0.1)),
+        leap_seconds=int(_pick(leap_seconds, defaults, "leap_seconds", 18)),
         start_time=start_time,
         end_time=end_time,
-        remove_outliers=bool(_pick(remove_outliers, "remove_outliers", False)),
-        kmall_position_sensor=str(
-            _pick(kmall_sensor, "kmall_position_sensor", "Primary (Active)")
+        remove_outliers=bool(
+            _pick(remove_outliers, defaults, "remove_outliers", False)
         ),
-        kmall_resample_1hz=bool(_pick(kmall_1hz, "kmall_resample_1hz", True)),
-        save_png=bool(_pick(png, "save_png", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        save_html=bool(_pick(html, "save_html", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
+        kmall_position_sensor=str(
+            _pick(kmall_sensor, defaults, "kmall_position_sensor", "Primary (Active)")
+        ),
+        kmall_resample_1hz=bool(_pick(kmall_1hz, defaults, "kmall_resample_1hz", True)),
+        save_png=bool(_pick(png, defaults, "save_png", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        save_html=bool(_pick(html, defaults, "save_html", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
     try:
@@ -832,13 +833,6 @@ def heading_verify_cmd(
                 f"Using baseline '{matched.name}' → heading adjustment {resolved_adj:+.3f}°",
             )
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (
         out or proj_out or (observed_heading_file.parent / "heading_verification")
@@ -850,35 +844,46 @@ def heading_verify_cmd(
         observed_heading_path=observed_heading_file,
         output_folder=output_folder,
         gnss_system_name=str(
-            _pick(resolved_baseline_name, "gnss_system_name", "Trimble-Along GNSS")
+            _pick(
+                resolved_baseline_name,
+                defaults,
+                "gnss_system_name",
+                "Trimble-Along GNSS",
+            )
         ),
-        hdg_system_name=str(_pick(hdg_system, "hdg_system_name", "Observed Gyro")),
+        hdg_system_name=str(
+            _pick(hdg_system, defaults, "hdg_system_name", "Observed Gyro")
+        ),
         heading_adjustment_deg=float(
-            _pick(resolved_adj, "heading_adjustment_deg", 0.0)
+            _pick(resolved_adj, defaults, "heading_adjustment_deg", 0.0)
         ),
-        reference_time_system=str(_pick(reference_ts, "reference_time_system", "GPS")),
+        reference_time_system=str(
+            _pick(reference_ts, defaults, "reference_time_system", "GPS")
+        ),
         observed_hdg_time_system=str(
-            _pick(observed_ts, "observed_hdg_time_system", "UTC")
+            _pick(observed_ts, defaults, "observed_hdg_time_system", "UTC")
         ),
-        vessel=str(_pick(vessel, "vessel", VESSEL_LIST[0])),
-        location=str(_pick(location, "location", "")),
-        project_name=str(_pick(project, "project_name", "")),
-        client_name=str(_pick(client, "client_name", "")),
-        company_logo=_opt_path(_pick(company_logo, "company_logo", None)),
-        client_logo=_opt_path(_pick(client_logo, "client_logo", None)),
-        dynamic=bool(_pick(dynamic, "dynamic", False)),
-        leap_seconds=int(_pick(leap_seconds, "leap_seconds", 18)),
+        vessel=str(_pick(vessel, defaults, "vessel", VESSEL_LIST[0])),
+        location=str(_pick(location, defaults, "location", "")),
+        project_name=str(_pick(project, defaults, "project_name", "")),
+        client_name=str(_pick(client, defaults, "client_name", "")),
+        company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
+        client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
+        dynamic=bool(_pick(dynamic, defaults, "dynamic", False)),
+        leap_seconds=int(_pick(leap_seconds, defaults, "leap_seconds", 18)),
         start_time=start_time,
         end_time=end_time,
-        remove_outliers=bool(_pick(remove_outliers, "remove_outliers", False)),
-        kmall_heading_sensor=str(
-            _pick(kmall_sensor, "kmall_heading_sensor", "Primary (Active)")
+        remove_outliers=bool(
+            _pick(remove_outliers, defaults, "remove_outliers", False)
         ),
-        kmall_resample_1hz=bool(_pick(kmall_1hz, "kmall_resample_1hz", True)),
-        save_png=bool(_pick(png, "save_png", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        save_html=bool(_pick(html, "save_html", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
+        kmall_heading_sensor=str(
+            _pick(kmall_sensor, defaults, "kmall_heading_sensor", "Primary (Active)")
+        ),
+        kmall_resample_1hz=bool(_pick(kmall_1hz, defaults, "kmall_resample_1hz", True)),
+        save_png=bool(_pick(png, defaults, "save_png", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        save_html=bool(_pick(html, defaults, "save_html", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
     try:
@@ -1034,13 +1039,6 @@ def system_compare_cmd(
         proj_cfg = ProjectConfig.load(project_file)
         defaults.update(proj_cfg.get_tool_settings("system_comparison"))
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (
         out or proj_out or (main_file.parent / "system_comparison")
@@ -1050,35 +1048,49 @@ def system_compare_cmd(
         main_path=main_file,
         reference_path=reference_file,
         output_folder=output_folder,
-        main_name=str(_pick(main_name, "main_name", "Main System")),
-        reference_name=str(_pick(reference_name, "reference_name", "Reference System")),
-        main_adjustment=float(_pick(main_adj, "main_adjustment", 0.0)),
-        reference_adjustment=float(_pick(ref_adj, "reference_adjustment", 0.0)),
-        main_time_system=str(_pick(main_ts, "main_time_system", "UTC")),
-        reference_time_system=str(_pick(ref_ts, "reference_time_system", "UTC")),
-        main_header_row=int(_pick(main_header_row, "main_header_row", 1)),
-        main_value_row=int(_pick(main_value_row, "main_value_row", 2)),
-        main_datetime_col=int(_pick(main_dt_col, "main_datetime_col", 1)),
-        main_value_col=int(_pick(main_val_col, "main_value_col", 2)),
-        reference_header_row=int(_pick(ref_header_row, "reference_header_row", 1)),
-        reference_value_row=int(_pick(ref_value_row, "reference_value_row", 2)),
-        reference_datetime_col=int(_pick(ref_dt_col, "reference_datetime_col", 1)),
-        reference_value_col=int(_pick(ref_val_col, "reference_value_col", 2)),
-        vessel=str(_pick(vessel, "vessel", VESSEL_LIST[0])),
-        location=str(_pick(location, "location", "")),
-        project_name=str(_pick(project, "project_name", "")),
-        client_name=str(_pick(client, "client_name", "")),
-        title=str(_pick(title, "title", "System Comparison Report")),
-        company_logo=_opt_path(_pick(company_logo, "company_logo", None)),
-        client_logo=_opt_path(_pick(client_logo, "client_logo", None)),
-        leap_seconds=int(_pick(leap_seconds, "leap_seconds", 18)),
+        main_name=str(_pick(main_name, defaults, "main_name", "Main System")),
+        reference_name=str(
+            _pick(reference_name, defaults, "reference_name", "Reference System")
+        ),
+        main_adjustment=float(_pick(main_adj, defaults, "main_adjustment", 0.0)),
+        reference_adjustment=float(
+            _pick(ref_adj, defaults, "reference_adjustment", 0.0)
+        ),
+        main_time_system=str(_pick(main_ts, defaults, "main_time_system", "UTC")),
+        reference_time_system=str(
+            _pick(ref_ts, defaults, "reference_time_system", "UTC")
+        ),
+        main_header_row=int(_pick(main_header_row, defaults, "main_header_row", 1)),
+        main_value_row=int(_pick(main_value_row, defaults, "main_value_row", 2)),
+        main_datetime_col=int(_pick(main_dt_col, defaults, "main_datetime_col", 1)),
+        main_value_col=int(_pick(main_val_col, defaults, "main_value_col", 2)),
+        reference_header_row=int(
+            _pick(ref_header_row, defaults, "reference_header_row", 1)
+        ),
+        reference_value_row=int(
+            _pick(ref_value_row, defaults, "reference_value_row", 2)
+        ),
+        reference_datetime_col=int(
+            _pick(ref_dt_col, defaults, "reference_datetime_col", 1)
+        ),
+        reference_value_col=int(_pick(ref_val_col, defaults, "reference_value_col", 2)),
+        vessel=str(_pick(vessel, defaults, "vessel", VESSEL_LIST[0])),
+        location=str(_pick(location, defaults, "location", "")),
+        project_name=str(_pick(project, defaults, "project_name", "")),
+        client_name=str(_pick(client, defaults, "client_name", "")),
+        title=str(_pick(title, defaults, "title", "System Comparison Report")),
+        company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
+        client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
+        leap_seconds=int(_pick(leap_seconds, defaults, "leap_seconds", 18)),
         start_time=start_time,
         end_time=end_time,
-        remove_outliers=bool(_pick(remove_outliers, "remove_outliers", False)),
-        save_png=bool(_pick(png, "save_png", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        save_html=bool(_pick(html, "save_html", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
+        remove_outliers=bool(
+            _pick(remove_outliers, defaults, "remove_outliers", False)
+        ),
+        save_png=bool(_pick(png, defaults, "save_png", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        save_html=bool(_pick(html, defaults, "save_html", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
     try:
@@ -1186,35 +1198,28 @@ def weather_plots_cmd(
         proj_cfg = ProjectConfig.load(project_file)
         defaults.update(proj_cfg.get_tool_settings("weather_plots"))
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (out or proj_out or (excel_file.parent / "weather_plots")).resolve()
 
     config = WeatherPlotsConfig(
         excel_path=excel_file,
         output_folder=output_folder,
-        sheet_name=str(_pick(sheet, "sheet_name", "BOL-Weather")),
+        sheet_name=str(_pick(sheet, defaults, "sheet_name", "BOL-Weather")),
         recording_interval_hours=float(
-            _pick(interval, "recording_interval_hours", 6.0)
+            _pick(interval, defaults, "recording_interval_hours", 6.0)
         ),
-        segment=str(_pick(segment, "segment", "")),
+        segment=str(_pick(segment, defaults, "segment", "")),
         start_date=start_date,
         end_date=end_date,
-        vessel=str(_pick(vessel, "vessel", VESSEL_LIST[0])),
-        project_name=str(_pick(project, "project_name", "")),
-        client_name=str(_pick(client, "client_name", "")),
-        palette=str(_pick(palette, "palette", "inferno")),
-        save_pdf=bool(_pick(pdf, "save_pdf", True)),
-        save_png=bool(_pick(png, "save_png", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        save_html=bool(_pick(html, "save_html", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
+        vessel=str(_pick(vessel, defaults, "vessel", VESSEL_LIST[0])),
+        project_name=str(_pick(project, defaults, "project_name", "")),
+        client_name=str(_pick(client, defaults, "client_name", "")),
+        palette=str(_pick(palette, defaults, "palette", "inferno")),
+        save_pdf=bool(_pick(pdf, defaults, "save_pdf", True)),
+        save_png=bool(_pick(png, defaults, "save_png", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        save_html=bool(_pick(html, defaults, "save_html", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
     try:
@@ -1519,17 +1524,10 @@ def timeseries_qc_cmd(
         proj_cfg = ProjectConfig.load(project_file)
         defaults.update(proj_cfg.get_tool_settings("timeseries_qc"))
 
-    def _pick(cli_val: Any, key: str, fallback: Any) -> Any:
-        if cli_val is not None:
-            return cli_val
-        if key in defaults and defaults[key] not in (None, ""):
-            return defaults[key]
-        return fallback
-
     proj_out = _opt_path(defaults.get("output_folder"))
     output_folder = (out or proj_out or (input_path.parent / "qc_output")).resolve()
 
-    raw_layout = str(_pick(layout, "layout_mode", "Stacked")).strip()
+    raw_layout = str(_pick(layout, defaults, "layout_mode", "Stacked")).strip()
     layout_mode: LayoutMode = (
         "Overlay" if raw_layout.lower() == "overlay" else "Stacked"
     )
@@ -1538,8 +1536,12 @@ def timeseries_qc_cmd(
     if columns is not None and columns.strip():
         col_tuple = tuple(c.strip() for c in columns.split(",") if c.strip())
 
-    start_dt = _dt.fromisoformat(start) if start else None
-    end_dt = _dt.fromisoformat(end) if end else None
+    try:
+        start_dt = _dt.fromisoformat(start) if start else None
+        end_dt = _dt.fromisoformat(end) if end else None
+    except ValueError as exc:
+        _console_log("error", f"Invalid ISO-8601 timestamp: {exc}")
+        raise typer.Exit(code=1) from exc
 
     resolved_lower = (
         lower_limit
@@ -1566,25 +1568,25 @@ def timeseries_qc_cmd(
         datetime_column=str(datetime_col or ""),
         data_columns=col_tuple,
         layout_mode=layout_mode,
-        show_mean=bool(_pick(show_mean, "show_mean", True)),
-        show_1sigma=bool(_pick(show_1sigma, "show_1sigma", True)),
-        show_2sigma=bool(_pick(show_2sigma, "show_2sigma", True)),
+        show_mean=bool(_pick(show_mean, defaults, "show_mean", True)),
+        show_1sigma=bool(_pick(show_1sigma, defaults, "show_1sigma", True)),
+        show_2sigma=bool(_pick(show_2sigma, defaults, "show_2sigma", True)),
         lower_limit=resolved_lower,
         upper_limit=resolved_upper,
         highlight_exceedances=bool(
-            _pick(highlight_exceedances, "highlight_exceedances", True)
+            _pick(highlight_exceedances, defaults, "highlight_exceedances", True)
         ),
-        break_gaps=bool(_pick(break_gaps, "break_gaps", True)),
-        rolling_window=int(_pick(rolling_window, "rolling_window", 0)),
-        include_histogram=bool(_pick(histogram, "include_histogram", False)),
-        save_csv=bool(_pick(csv, "save_csv", True)),
-        offline_html=bool(_pick(offline_html, "offline_html", True)),
-        header_row=int(_pick(header_row, "header_row", 1)),
-        value_start_row=int(_pick(start_row, "value_start_row", 2)),
-        separator=str(_pick(separator, "separator", "")),
+        break_gaps=bool(_pick(break_gaps, defaults, "break_gaps", True)),
+        rolling_window=int(_pick(rolling_window, defaults, "rolling_window", 0)),
+        include_histogram=bool(_pick(histogram, defaults, "include_histogram", False)),
+        save_csv=bool(_pick(csv, defaults, "save_csv", True)),
+        offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
+        header_row=int(_pick(header_row, defaults, "header_row", 1)),
+        value_start_row=int(_pick(start_row, defaults, "value_start_row", 2)),
+        separator=str(_pick(separator, defaults, "separator", "")),
         start_time=start_dt,
         end_time=end_dt,
-        title=str(_pick(title, "title", "")),
+        title=str(_pick(title, defaults, "title", "")),
         vessel=str(defaults.get("vessel") or ""),
         project_name=str(defaults.get("project_name") or ""),
         client_name=str(defaults.get("client_name") or ""),
@@ -1626,9 +1628,13 @@ def project_import_setup_cmd(
     ] = None,
 ) -> None:
     """Convert a legacy mobilization Setup.txt note into an FGMG Survey Toolkit TOML project file."""
-    cfg = ProjectConfig.import_setup_txt(setup_file)
-    target = out.resolve() if out is not None else setup_file.with_suffix(".toml")
-    saved = cfg.save(target)
+    try:
+        cfg = ProjectConfig.import_setup_txt(setup_file)
+        target = out.resolve() if out is not None else setup_file.with_suffix(".toml")
+        saved = cfg.save(target)
+    except Exception as exc:
+        _console_log("error", str(exc))
+        raise typer.Exit(code=1) from exc
     typer.secho(f"Created project config: {saved}", fg=typer.colors.GREEN)
     typer.echo(f"  Vessel:    {cfg.vessel}")
     typer.echo(f"  Project:   {cfg.name}")
@@ -1652,7 +1658,11 @@ def project_show_cmd(
     ],
 ) -> None:
     """Print a summary of an FGMG Survey Toolkit TOML project file."""
-    cfg = ProjectConfig.load(project_file)
+    try:
+        cfg = ProjectConfig.load(project_file)
+    except Exception as exc:
+        _console_log("error", str(exc))
+        raise typer.Exit(code=1) from exc
     typer.secho(f"Project: {cfg.name or '(unnamed)'}", fg=typer.colors.CYAN, bold=True)
     typer.echo(f"  File:         {cfg.source_path}")
     typer.echo(f"  Vessel:       {cfg.vessel}")

@@ -22,8 +22,9 @@ from plotly.subplots import make_subplots
 from fgmg_survey_toolkit.core.models import (
     VESSEL_LIST,
     LogCallback,
-    OperationCancelledError,
     ProgressCallback,
+    check_cancelled,
+    emit_log,
 )
 from fgmg_survey_toolkit.core.readers.weather import (
     COMPASS_16_DEGREES,
@@ -38,6 +39,7 @@ from fgmg_survey_toolkit.core.reporting import (
     FACECOLOR_DEFAULT,
     GRID_COLOR,
     build_pdf_metadata,
+    escape_plotly_html,
     make_timestamp_prefix,
 )
 
@@ -112,16 +114,6 @@ class WeatherPlotsResult:
     png_files: list[Path] = field(default_factory=list)
     csv_file: Path | None = None
     html_file: Path | None = None
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
 
 
 def make_beaufort_labels(units: str = "Bft") -> list[str]:
@@ -469,7 +461,7 @@ def make_weather_plotly_figure(
         cols=2,
         specs=[
             [{"type": "polar"}, {"type": "xy"}],
-            [{"type": "xy"}, {"type": "xy"}],
+            [{"type": "xy"}, {"type": "xy", "secondary_y": True}],
         ],
         vertical_spacing=0.14,
         horizontal_spacing=0.10,
@@ -526,7 +518,7 @@ def make_weather_plotly_figure(
             col=1,
         )
 
-    # 4. Temperature
+    # 4. Temperature & Air Pressure (dual y-axis)
     df_temp = df_weather[["date", "temperature"]].dropna()
     if not df_temp.empty:
         fig.add_trace(
@@ -539,6 +531,21 @@ def make_weather_plotly_figure(
             ),
             row=2,
             col=2,
+            secondary_y=False,
+        )
+    df_pres = df_weather[["date", "airPressure"]].dropna()
+    if not df_pres.empty:
+        fig.add_trace(
+            go.Scatter(
+                x=df_pres["date"],
+                y=df_pres["airPressure"],
+                mode="lines",
+                name="Air Pressure (hPa)",
+                line={"color": "#7e22ce", "width": 1.5},
+            ),
+            row=2,
+            col=2,
+            secondary_y=True,
         )
 
     subtitle = (
@@ -554,10 +561,13 @@ def make_weather_plotly_figure(
     fig.update_xaxes(title_text="Sea State (Douglas)", row=1, col=2)
     fig.update_yaxes(title_text="Days", row=1, col=2)
     fig.update_yaxes(title_text="Wind Speed (kn)", rangemode="tozero", row=2, col=1)
-    fig.update_yaxes(title_text="Temperature (°C)", row=2, col=2)
+    fig.update_yaxes(title_text="Temperature (°C)", row=2, col=2, secondary_y=False)
+    fig.update_yaxes(title_text="Air Pressure (hPa)", row=2, col=2, secondary_y=True)
     fig.update_layout(
         title={
-            "text": f"<b>Weather Report</b><br><sup>{subtitle}</sup>",
+            "text": (
+                f"<b>Weather Report</b><br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             "x": 0.5,
             "y": 0.98,
             "yref": "container",
@@ -578,7 +588,7 @@ def run_weather_plots(
     cancel_event: threading.Event | None = None,
 ) -> WeatherPlotsResult:
     """Read a BOL-Weather `.xlsx` sheet and generate PDF, PNGs, CSV summary, and interactive HTML."""
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
 
     if config.recording_interval_hours <= 0:
         raise ValueError("Recording interval must be greater than 0 hours.")
@@ -624,7 +634,7 @@ def run_weather_plots(
             float(df["airPressure"].mean()) if df["airPressure"].notna().any() else None
         ),
     )
-    _emit(
+    emit_log(
         log,
         "info",
         f"Summary: {stats.total_records} records ({stats.total_days:.1f} days) | "
@@ -705,7 +715,9 @@ def run_weather_plots(
             )
         )
     else:
-        _emit(log, "warning", "No directional wind speed records found for wind roses.")
+        emit_log(
+            log, "warning", "No directional wind speed records found for wind roses."
+        )
 
     ss_fig = _make_seastate_figure(
         df,
@@ -716,19 +728,21 @@ def run_weather_plots(
     if ss_fig is not None:
         figures.append(("SeaStateDistribution", ss_fig))
     else:
-        _emit(log, "warning", "No sea state records found; skipping Sea State plot.")
+        emit_log(log, "warning", "No sea state records found; skipping Sea State plot.")
 
     tp_fig = _make_temp_pressure_figure(df, date_format=config.date_format)
     if tp_fig is not None:
         figures.append(("AirTemperatureAndPressure", tp_fig))
     else:
-        _emit(log, "warning", "No temperature/pressure records found; skipping plot.")
+        emit_log(
+            log, "warning", "No temperature/pressure records found; skipping plot."
+        )
 
     kn_fig = _make_wind_speed_kn_figure(df, date_format=config.date_format)
     if kn_fig is not None:
         figures.append(("WindSpeedKn", kn_fig))
     else:
-        _emit(log, "warning", "No wind speed (kn) records found; skipping plot.")
+        emit_log(log, "warning", "No wind speed (kn) records found; skipping plot.")
 
     if not figures:
         raise ValueError("No valid weather data columns available to plot.")
@@ -749,18 +763,18 @@ def run_weather_plots(
             pdf_path = out_dir / f"{timestamp}_{seg_prefix}_Weather_Report.pdf"
             with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
                 for _slug, fig in figures:
-                    _check_cancelled(cancel_event)
+                    check_cancelled(cancel_event)
                     pp.savefig(fig, dpi=config.dpi, bbox_inches="tight")
-            _emit(log, "success", f"Saved combined Weather PDF: {pdf_path}")
+            emit_log(log, "success", f"Saved combined Weather PDF: {pdf_path}")
 
         if config.save_png:
             stem_clean = config.excel_path.stem.replace(" ", "_")
             for slug, fig in figures:
-                _check_cancelled(cancel_event)
+                check_cancelled(cancel_event)
                 png_path = out_dir / f"{seg_prefix}-{stem_clean}-{slug}.png"
                 fig.savefig(png_path, format="png", dpi=config.dpi, bbox_inches="tight")
                 png_paths.append(png_path)
-            _emit(log, "info", f"Saved {len(png_paths)} PNG plot(s).")
+            emit_log(log, "info", f"Saved {len(png_paths)} PNG plot(s).")
     finally:
         for _slug, fig in figures:
             plt.close(fig)
@@ -774,7 +788,7 @@ def run_weather_plots(
         export_df = wind_force_df.copy()
         export_df.insert(0, "Compass", list(COMPASS_16_LABELS))
         export_df.to_csv(csv_path, index=True, float_format="%.4f")
-        _emit(log, "success", f"Saved Wind Force Shares CSV: {csv_path}")
+        emit_log(log, "success", f"Saved Wind Force Shares CSV: {csv_path}")
 
     html_path: Path | None = None
     if config.save_html:
@@ -782,7 +796,7 @@ def run_weather_plots(
         include_js: bool | str = True if config.offline_html else "cdn"
         html_fig = make_weather_plotly_figure(df, wind_force_df, stats, config)
         html_fig.write_html(str(html_path), include_plotlyjs=include_js)
-        _emit(log, "success", f"Saved interactive Weather HTML: {html_path}")
+        emit_log(log, "success", f"Saved interactive Weather HTML: {html_path}")
 
     if progress:
         progress(100)

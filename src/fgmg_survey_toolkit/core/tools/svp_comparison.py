@@ -19,10 +19,11 @@ from plotly.subplots import make_subplots
 from fgmg_survey_toolkit.core.models import (
     VESSEL_LIST,
     LogCallback,
-    OperationCancelledError,
     ProgressCallback,
     SvpProfile,
     SvpStats,
+    check_cancelled,
+    emit_log,
 )
 from fgmg_survey_toolkit.core.readers.svp import decimal_degrees_to_ddm, read_svp_file
 from fgmg_survey_toolkit.core.reporting import (
@@ -36,6 +37,8 @@ from fgmg_survey_toolkit.core.reporting import (
     add_optional_logos,
     build_pdf_metadata,
     create_a4_figure,
+    escape_plotly_hover,
+    escape_plotly_html,
     make_timestamp_prefix,
 )
 
@@ -94,16 +97,6 @@ class SvpComparisonResult:
     png_file: Path | None = None
     csv_file: Path | None = None
     html_file: Path | None = None
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
 
 
 def _prepare_sorted_depth_sv(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
@@ -408,7 +401,8 @@ def make_svp_comparison_plotly_figure(
             name=p_label,
             line={"color": COLOR_SV, "width": 2.2},
             hovertemplate=(
-                f"<b>{p_label}</b><br>Depth: %{{y:.2f}} m<br>SV: %{{x:.2f}} m/s<extra></extra>"
+                f"<b>{escape_plotly_hover(p_label)}</b><br>"
+                "Depth: %{y:.2f} m<br>SV: %{x:.2f} m/s<extra></extra>"
             ),
         ),
         row=1,
@@ -422,7 +416,8 @@ def make_svp_comparison_plotly_figure(
             name=s_label,
             line={"color": COLOR_TEMP, "width": 2.0},
             hovertemplate=(
-                f"<b>{s_label}</b><br>Depth: %{{y:.2f}} m<br>SV: %{{x:.2f}} m/s<extra></extra>"
+                f"<b>{escape_plotly_hover(s_label)}</b><br>"
+                "Depth: %{y:.2f} m<br>SV: %{x:.2f} m/s<extra></extra>"
             ),
         ),
         row=1,
@@ -458,7 +453,10 @@ def make_svp_comparison_plotly_figure(
     fig.update_yaxes(title_text="Depth (m)", autorange="reversed", row=1, col=1)
     fig.update_layout(
         title={
-            "text": f"{title}<br><sup>{subtitle}</sup>",
+            "text": (
+                f"{escape_plotly_html(title)}"
+                f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             "x": 0.5,
             "y": 0.97,
             "yref": "container",
@@ -480,12 +478,12 @@ def run_svp_comparison(
     cancel_event: threading.Event | None = None,
 ) -> SvpComparisonResult:
     """Run full SVP comparison between two casts and export PDF, PNG, CSV, and HTML."""
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
 
     out_dir = Path(config.output_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    _emit(log, "info", f"Reading primary cast: {config.primary_path.name}")
+    emit_log(log, "info", f"Reading primary cast: {config.primary_path.name}")
     primary = read_svp_file(
         config.primary_path,
         remove_zero_depth=config.remove_zero_depth,
@@ -498,8 +496,8 @@ def run_svp_comparison(
     if progress:
         progress(25)
 
-    _check_cancelled(cancel_event)
-    _emit(log, "info", f"Reading secondary cast: {config.secondary_path.name}")
+    check_cancelled(cancel_event)
+    emit_log(log, "info", f"Reading secondary cast: {config.secondary_path.name}")
     secondary = read_svp_file(
         config.secondary_path,
         remove_zero_depth=config.remove_zero_depth,
@@ -512,13 +510,13 @@ def run_svp_comparison(
     if progress:
         progress(50)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     comparison_df, comp_stats = compare_sv_profiles(
         primary.data,
         secondary.data,
         depth_step=config.depth_step,
     )
-    _emit(
+    emit_log(
         log,
         "info",
         f"Overlap {comp_stats.overlap_min_depth:.2f}–{comp_stats.overlap_max_depth:.2f} m "
@@ -539,7 +537,7 @@ def run_svp_comparison(
         created=now,
     )
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     pdf_path = out_dir / f"{timestamp}_SVP_Comparison_Report.pdf"
     png_path: Path | None = None
     fig = make_svp_comparison_figure(
@@ -560,25 +558,25 @@ def run_svp_comparison(
                 / f"{config.primary_path.stem}_vs_{config.secondary_path.stem}.png"
             )
             fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            _emit(log, "info", f"Saved PNG: {png_path.name}")
+            emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
         with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
             pp.savefig(fig, dpi=DPI_DEFAULT)
-        _emit(log, "success", f"Saved comparison PDF: {pdf_path}")
+        emit_log(log, "success", f"Saved comparison PDF: {pdf_path}")
     finally:
         plt.close(fig)
 
     if progress:
         progress(85)
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     csv_path: Path | None = None
     if config.save_csv:
         csv_path = out_dir / f"{timestamp}_SVP_Comparison.csv"
         comparison_df.to_csv(csv_path, index=False)
-        _emit(log, "success", f"Saved comparison CSV: {csv_path}")
+        emit_log(log, "success", f"Saved comparison CSV: {csv_path}")
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     html_path: Path | None = None
     if config.save_html:
         html_path = out_dir / f"{timestamp}_SVP_Comparison_Report.html"
@@ -592,7 +590,7 @@ def run_svp_comparison(
             plot_residuals=config.plot_residuals,
         )
         html_fig.write_html(str(html_path), include_plotlyjs=include_js)
-        _emit(log, "success", f"Saved interactive HTML: {html_path}")
+        emit_log(log, "success", f"Saved interactive HTML: {html_path}")
 
     if progress:
         progress(100)

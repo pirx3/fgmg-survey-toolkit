@@ -20,6 +20,7 @@ from fgmg_survey_toolkit.core.readers.weather import (
 from fgmg_survey_toolkit.core.tools.weather_plots import (
     WeatherPlotsConfig,
     compute_wind_force_shares,
+    make_weather_plotly_figure,
     run_weather_plots,
 )
 from fgmg_survey_toolkit.gui.app import MainWindow
@@ -170,6 +171,18 @@ def test_run_weather_plots_and_cli_with_project(tmp_path: Path) -> None:
     assert len(result.png_files) == 7
     assert result.csv_file is not None and result.csv_file.is_file()
     assert result.html_file is not None and result.html_file.is_file()
+
+    # Interactive Weather HTML must plot both Air Temp (°C) and Air Pressure (hPa)
+    df_all = read_bol_weather_excel(xlsx)
+    weather_fig = make_weather_plotly_figure(
+        df_all,
+        result.wind_force_table,
+        result.stats,
+        WeatherPlotsConfig(excel_path=xlsx, output_folder=out_dir, vessel="Arctic"),
+    )
+    trace_names = {t.name for t in weather_fig.data}
+    assert "Air Temp (°C)" in trace_names
+    assert "Air Pressure (hPa)" in trace_names
 
     # CLI test with TOML project file
     proj_file = tmp_path / "arctic.toml"

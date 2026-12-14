@@ -20,6 +20,8 @@ from fgmg_survey_toolkit.core.mapping import (
     EMODNET_WMS_URL,
     ESRI_OCEAN_TILE_URL,
     GEBCO_WMS_URL,
+    LEAFLET_CSS_INTEGRITY,
+    LEAFLET_JS_INTEGRITY,
     OPENSEAMAP_TILE_URL,
     make_kmall_track_map_html,
 )
@@ -185,11 +187,16 @@ def _write_synthetic_kmall(path: Path) -> Path:
         )
         chunks.append(_pack_dgm(b"#SPO", spo1, t_sec1, t_ns1))
 
-    # Add one unavailable coordinate sentinel (200.0 deg) that must be filtered out
+    # Add one unavailable coordinate sentinel (200.0 deg) and one null-island (0.0, 0.0) packet
+    # that must both be filtered out before UTM projection and 1 Hz resampling
     spo_bad = struct.pack("<HHHH", 8, 1, 0x0641, 0) + struct.pack(
         "<IIfddfff", t0 + 15, 0, 99.0, 200.0, 200.0, 0.0, 0.0, 0.0
     )
     chunks.append(_pack_dgm(b"#SPO", spo_bad, t0 + 15))
+    spo_null = struct.pack("<HHHH", 8, 1, 0x0641, 0) + struct.pack(
+        "<IIfddfff", t0 + 16, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    )
+    chunks.append(_pack_dgm(b"#SPO", spo_null, t0 + 16))
 
     # 5. #SKM Attitude / Heading packets (10 Hz, crossing 359° -> 1° wrap!)
     stride = 68  # 60B KMbinary + 8B padding
@@ -227,7 +234,12 @@ def _write_synthetic_kmall(path: Path) -> Path:
 
 def test_kmall_reader_svp_spo_skm_and_1hz_resampling(tmp_path: Path) -> None:
     kmall_file = _write_synthetic_kmall(tmp_path / "0001_synthetic.kmall")
-    bundle = read_kmall_bundle(kmall_file, resample_1hz=True)
+    logs: list[tuple[str, str]] = []
+    bundle = read_kmall_bundle(
+        kmall_file,
+        resample_1hz=True,
+        log=lambda lvl, msg: logs.append((lvl, msg)),
+    )
 
     assert bundle.installation.system_model == "EM 2040 - Single Tx dual Rx"
     assert len(bundle.svp_casts) == 1  # Deduplicated from 2 identical packets!
@@ -247,8 +259,17 @@ def test_kmall_reader_svp_spo_skm_and_1hz_resampling(tmp_path: Path) -> None:
     assert pos_prim.sensor_id == 1 and pos_prim.is_active is True
     assert pos_sec.sensor_id == 0 and pos_sec.is_active is False
     assert len(pos_prim.data) >= 10
+    # Null-island (0.0, 0.0) epoch must be filtered with warning and never corrupt lat/UTM
+    assert (pos_prim.data["Lat"] > 40.0).all()
+    assert any(lvl == "warning" and "0.0, 0.0" in msg for lvl, msg in logs)
     # Whole-second timestamps after 1 Hz resampling
     assert all(dt.microsecond == 0 for dt in pos_prim.data["Datetime"])
+
+    # Verify geographic column schema matches core.readers.gnss (Lat_*/Lon_*)
+    from fgmg_survey_toolkit.core.readers.kmall import read_kmall_position_df
+
+    df_geo = read_kmall_position_df(kmall_file, role="Observed", include_geo=True)
+    assert "Lat_Observed" in df_geo.columns and "Lon_Observed" in df_geo.columns
 
     hdg_prim = select_kmall_sensor(
         bundle.heading_series, "Primary (Active)", kind="heading"
@@ -322,6 +343,8 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
     assert EMODNET_WMS_URL in map_html
     assert GEBCO_WMS_URL in map_html
     assert OPENSEAMAP_TILE_URL in map_html
+    assert LEAFLET_CSS_INTEGRITY in map_html
+    assert LEAFLET_JS_INTEGRITY in map_html
     assert "layers: [esriImageryLayer, openseamapLayer]" in map_html
     assert "tile.openstreetmap.org" not in map_html
     data_match = re.search(r"const DATA = (\{.*?\});", map_html)

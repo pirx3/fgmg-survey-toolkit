@@ -17,14 +17,20 @@ from plotly.subplots import make_subplots
 
 from fgmg_survey_toolkit.core.models import (
     LogCallback,
-    OperationCancelledError,
     ProgressCallback,
+    check_cancelled,
+    emit_log,
 )
 from fgmg_survey_toolkit.core.readers.timeseries import (
     MultiColTimeSeries,
     read_multicol_timeseries,
 )
-from fgmg_survey_toolkit.core.reporting import COLOR_SV, make_timestamp_prefix
+from fgmg_survey_toolkit.core.reporting import (
+    COLOR_SV,
+    escape_plotly_hover,
+    escape_plotly_html,
+    make_timestamp_prefix,
+)
 from fgmg_survey_toolkit.core.timeseries import FrequencyInfo
 
 LayoutMode = Literal["Stacked", "Overlay"]
@@ -45,16 +51,6 @@ _COLOR_SIGMA1 = "#2563eb"
 _COLOR_SIGMA2 = "#64748b"
 _MAX_PLOT_POINTS = 250_000
 _MAX_EXCEEDANCE_MARKERS = 10_000
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
-
-
-def _check_cancelled(cancel_event: threading.Event | None) -> None:
-    if cancel_event is not None and cancel_event.is_set():
-        raise OperationCancelledError("Operation cancelled by user.")
 
 
 def _slug(text: str) -> str:
@@ -605,6 +601,7 @@ def make_timeseries_qc_plotly_figure(
             row_idx = idx + 2
             color = _SERIES_COLORS[idx % len(_SERIES_COLORS)]
             raw_vals = df[st.column].to_numpy(dtype=float)
+            safe_col_hover = escape_plotly_hover(st.column)
 
             plot_t, plot_v = _prepare_plot_arrays(
                 times_full,
@@ -621,7 +618,9 @@ def make_timeseries_qc_plotly_figure(
                     legendgroup=st.column,
                     connectgaps=False,
                     line={"color": color, "width": 1.6},
-                    hovertemplate=f"%{{x}}<br>{st.column}: %{{y:.4g}}<extra></extra>",
+                    hovertemplate=(
+                        f"%{{x}}<br>{safe_col_hover}: %{{y:.4g}}<extra></extra>"
+                    ),
                 ),
                 row=row_idx,
                 col=1,
@@ -678,7 +677,8 @@ def make_timeseries_qc_plotly_figure(
                         legendgroup=st.column,
                         marker={"color": _COLOR_LIMIT, "size": 5, "symbol": "circle"},
                         hovertemplate=(
-                            f"%{{x}}<br>OUT OF LIMIT ({st.limit_basis}): %{{y:.4g}}<extra></extra>"
+                            f"%{{x}}<br>OUT OF LIMIT ({escape_plotly_hover(st.limit_basis)}): "
+                            "%{y:.4g}<extra></extra>"
                         ),
                     ),
                     row=row_idx,
@@ -782,6 +782,7 @@ def make_timeseries_qc_plotly_figure(
         for idx, st in enumerate(stats_list):
             color = _SERIES_COLORS[idx % len(_SERIES_COLORS)]
             raw_vals = df[st.column].to_numpy(dtype=float)
+            safe_col_hover = escape_plotly_hover(st.column)
             plot_t, plot_v = _prepare_plot_arrays(
                 times_full,
                 raw_vals,
@@ -797,7 +798,9 @@ def make_timeseries_qc_plotly_figure(
                     legendgroup=st.column,
                     connectgaps=False,
                     line={"color": color, "width": 1.6},
-                    hovertemplate=f"%{{x}}<br>{st.column}: %{{y:.4g}}<extra></extra>",
+                    hovertemplate=(
+                        f"%{{x}}<br>{safe_col_hover}: %{{y:.4g}}<extra></extra>"
+                    ),
                 ),
                 row=2,
                 col=1,
@@ -826,7 +829,7 @@ def make_timeseries_qc_plotly_figure(
                         connectgaps=False,
                         line={"color": color, "width": 2.0, "dash": "dash"},
                         hovertemplate=(
-                            f"%{{x}}<br>{st.column} Rolling: %{{y:.4g}}<extra></extra>"
+                            f"%{{x}}<br>{safe_col_hover} Rolling: %{{y:.4g}}<extra></extra>"
                         ),
                     ),
                     row=2,
@@ -856,7 +859,8 @@ def make_timeseries_qc_plotly_figure(
                         legendgroup=st.column,
                         marker={"color": _COLOR_LIMIT, "size": 5},
                         hovertemplate=(
-                            f"%{{x}}<br>{st.column} OUT OF LIMIT: %{{y:.4g}}<extra></extra>"
+                            f"%{{x}}<br>{safe_col_hover} OUT OF LIMIT: "
+                            "%{y:.4g}<extra></extra>"
                         ),
                     ),
                     row=2,
@@ -879,14 +883,15 @@ def make_timeseries_qc_plotly_figure(
                     col=1,
                 )
 
-        # In Overlay mode, show σ lines for primary/single series and always draw user limits
+        # In Overlay mode, show σ/mean lines only when unambiguous (single series)
+        # while always drawing user-defined specification limits.
         _add_limit_lines(
             fig,
             stats_list[0],
             config,
             row=2,
             col=1,
-            include_sigma=(n_cols == 1 or config.show_1sigma or config.show_2sigma),
+            include_sigma=(n_cols == 1),
             annotate=True,
         )
         fig.update_xaxes(
@@ -907,7 +912,10 @@ def make_timeseries_qc_plotly_figure(
 
     fig.update_layout(
         title={
-            "text": f"<b>{title}</b><br><sup>{subtitle}</sup>",
+            "text": (
+                f"<b>{escape_plotly_html(title)}</b>"
+                f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             "x": 0.5,
             "y": 0.985,
             "yref": "container",
@@ -929,7 +937,7 @@ def run_timeseries_qc(
     cancel_event: threading.Event | None = None,
 ) -> TimeSeriesQcResult:
     """Run ASCII/CSV Time-Series Data QC, exporting an interactive HTML plot and optional CSV."""
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     if (
         config.lower_limit is not None
         and config.upper_limit is not None
@@ -956,7 +964,7 @@ def run_timeseries_qc(
         end_time=config.end_time,
         log=log,
     )
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     if progress:
         progress(40)
 
@@ -977,14 +985,14 @@ def run_timeseries_qc(
             if st.in_spec_pct is not None
             else ""
         )
-        _emit(
+        emit_log(
             log,
             "info",
             f"QC [{col}]: n={st.count:,}, mean={st.mean:.4g}, sd={st.sd1:.4g}, "
             f"range=[{st.min_val:.4g}, {st.max_val:.4g}]{spec_note}",
         )
 
-    _check_cancelled(cancel_event)
+    check_cancelled(cancel_event)
     if progress:
         progress(65)
 
@@ -995,7 +1003,7 @@ def run_timeseries_qc(
     fig = make_timeseries_qc_plotly_figure(dataset, stats_list, config)
     include_js: bool | str = True if config.offline_html else "cdn"
     fig.write_html(str(html_path), include_plotlyjs=include_js)
-    _emit(log, "success", f"Saved interactive Data QC HTML: {html_path}")
+    emit_log(log, "success", f"Saved interactive Data QC HTML: {html_path}")
 
     csv_path: Path | None = None
     if config.save_csv:
@@ -1003,7 +1011,7 @@ def run_timeseries_qc(
         pd.DataFrame([st.to_csv_row() for st in stats_list]).to_csv(
             csv_path, index=False
         )
-        _emit(log, "success", f"Saved QC statistics CSV: {csv_path}")
+        emit_log(log, "success", f"Saved QC statistics CSV: {csv_path}")
 
     if progress:
         progress(100)
