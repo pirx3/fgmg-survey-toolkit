@@ -8,7 +8,7 @@ This guide explains how to distribute, install, and release **FGMG Survey Toolki
 
 No Python installation, QGIS, or administrator privileges are required.
 
-1. Download **`FGMG-Survey-Toolkit-win64-portable`** (`FGMG-Survey-Toolkit-vX.Y.Z-win64.zip`) from:
+1. Download **`FGMG-Survey-Toolkit-vX.Y.Z-win64-portable`** (`FGMG-Survey-Toolkit-vX.Y.Z-win64.zip`) from:
    - **GitHub Actions:** Repo → **Actions** → latest green **CI & Portable Windows Build** run → **Artifacts**, or
    - **GitHub Releases** (when tagged).
 2. Extract the `.zip` archive to any writable folder (e.g., `C:\Tools\FGMG-Survey-Toolkit\`).
@@ -19,6 +19,7 @@ No Python installation, QGIS, or administrator privileges are required.
    ├── fgmg-survey.exe          # Batch CLI for PowerShell / CMD scripts
    ├── open_cli_shell.bat       # Opens a terminal with fgmg-survey on PATH
    ├── README_PORTABLE.txt
+   ├── CHANGELOG.md
    └── _internal/               # Shared runtime & libraries (do not move/delete)
    ```
 4. Launch the app:
@@ -99,9 +100,11 @@ uv sync
 
 ## 5. Cutting a New Versioned Release
 
-1. Bump the version string in **both**:
+1. Bump the version string in **both** and update the changelog:
    - [`pyproject.toml`](../pyproject.toml) (`version = "X.Y.Z"`)
    - [`src/fgmg_survey_toolkit/__init__.py`](../src/fgmg_survey_toolkit/__init__.py) (`__version__ = "X.Y.Z"`)
+   - [`CHANGELOG.md`](../CHANGELOG.md) (move `[Unreleased]` entries under `## [X.Y.Z] - YYYY-MM-DD`)
+   - Run `uv lock` so `uv.lock` matches the new version (`uv sync --frozen` in CI requires it).
 2. Run quality gates locally:
    ```bash
    uv run ruff format --check .
@@ -111,9 +114,9 @@ uv sync
    ```
 3. Commit, tag, and push:
    ```bash
-   git add pyproject.toml src/fgmg_survey_toolkit/__init__.py
+   git add pyproject.toml uv.lock src/fgmg_survey_toolkit/__init__.py CHANGELOG.md
    git commit -m "chore: release vX.Y.Z"
    git tag vX.Y.Z
    git push origin main --tags
    ```
-4. Wait for the GitHub Actions run on tag `vX.Y.Z` to finish, download `FGMG-Survey-Toolkit-win64-portable`, and attach `FGMG-Survey-Toolkit-vX.Y.Z-win64.zip` to a new GitHub Release if distributing outside Actions.
+4. Wait for the GitHub Actions run on tag `vX.Y.Z` to finish, download `FGMG-Survey-Toolkit-vX.Y.Z-win64-portable`, and attach `FGMG-Survey-Toolkit-vX.Y.Z-win64.zip` to a new GitHub Release if distributing outside Actions.

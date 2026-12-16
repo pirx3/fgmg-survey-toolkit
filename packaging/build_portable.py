@@ -29,6 +29,7 @@ Quick Start (Windows):
 
 Inside the GUI, click "Help / Guide" for project folder layout, TOML config examples,
 legacy Setup.txt import instructions, and CLI quick reference.
+See `CHANGELOG.md` in this folder for full release notes and version history.
 """
 
 _OPEN_CLI_BAT = """@echo off
@@ -65,6 +66,9 @@ def build_portable_zip() -> Path:
         )
 
     (BUNDLE_DIR / "README_PORTABLE.txt").write_text(_PORTABLE_README, encoding="utf-8")
+    changelog_src = PROJECT_ROOT / "CHANGELOG.md"
+    if changelog_src.is_file():
+        shutil.copy2(changelog_src, BUNDLE_DIR / "CHANGELOG.md")
     if platform.system().lower() == "windows":
         (BUNDLE_DIR / "open_cli_shell.bat").write_text(_OPEN_CLI_BAT, encoding="utf-8")
 
