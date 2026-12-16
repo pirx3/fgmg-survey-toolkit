@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
+from fgmg_survey_toolkit import __version__
 from fgmg_survey_toolkit.cli import app as cli_app
 from fgmg_survey_toolkit.core.project import (
     BaselineSpec,
@@ -161,6 +163,8 @@ def test_gui_project_dialog_and_mainwindow_restore(
     win2.show_help_page()
     assert win2._right_stack.currentWidget() is win2._help_page
     help_text = win2._help_page.browser.toPlainText()
+    assert f"v{__version__}" in help_text
+    assert "Current Release:" in help_text
     assert "YYYYMMDD_VESSEL_DGNSS_HDG_VERIF/" in help_text
     assert "YYYYMMDD_VESSEL_DGNSS_HDG_VERIF_Setup.txt" in help_text
     assert "DGPS" not in help_text
@@ -187,3 +191,15 @@ def test_gui_project_dialog_and_mainwindow_restore(
     win2._tool_list.setCurrentRow(0)
     assert win2._right_stack.currentIndex() == 0
     win2.close()
+
+
+def test_release_version_consistency() -> None:
+    """Keep package __version__, pyproject.toml, and CHANGELOG.md strictly in sync."""
+    repo_root = Path(__file__).resolve().parent.parent
+    pyproject_data = tomllib.loads(
+        (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    assert pyproject_data["project"]["version"] == __version__
+
+    changelog_text = (repo_root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert f"## [{__version__}]" in changelog_text

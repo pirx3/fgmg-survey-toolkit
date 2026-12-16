@@ -26,7 +26,11 @@ from fgmg_survey_toolkit.core.readers.svp import (
 from fgmg_survey_toolkit.core.reporting import COLOR_SV
 
 if TYPE_CHECKING:
-    from fgmg_survey_toolkit.core.readers.kmall import KmallSensorSeries, KmallSvpCast
+    from fgmg_survey_toolkit.core.readers.kmall import (
+        KmallCoverageSeries,
+        KmallSensorSeries,
+        KmallSvpCast,
+    )
 
 LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
 LEAFLET_CSS_INTEGRITY = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
@@ -55,6 +59,9 @@ GEBCO_WMS_URL = "https://wms.gebco.net/mapserv?"
 _ZERO_COORD_EPS = 1e-9
 _MAX_SPARKLINE_POINTS = 150
 _DEFAULT_MAX_TRACK_POINTS = 10_000
+_DEFAULT_MAX_COVERAGE_POINTS = 5_000
+_DEFAULT_COVERAGE_SMOOTH_WINDOW = 7
+_DEFAULT_COVERAGE_MAX_JUMP_M = 5_000.0
 _DEFAULT_GAP_BREAK_SEC = 60.0
 _TRACK_COLORS: tuple[str, ...] = (
     COLOR_SV,
@@ -62,6 +69,13 @@ _TRACK_COLORS: tuple[str, ...] = (
     "#0f766e",
     "#7c3aed",
     "#dc2626",
+)
+_COVERAGE_COLORS: tuple[str, ...] = (
+    "#0284c7",
+    "#ea580c",
+    "#16a34a",
+    "#9333ea",
+    "#e11d48",
 )
 
 
@@ -216,6 +230,14 @@ def _base_map_css() -> str:
       font-size: 11px;
       font-weight: 700;
       margin-right: 4px;
+    }}
+    .cov-swatch {{
+      display: inline-block;
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      margin-right: 6px;
+      vertical-align: middle;
     }}
     .svp-popup-table {{
       width: 100%;
@@ -1068,23 +1090,198 @@ def _split_and_decimate_segments(
     return segments, total_km, plotted_vertices
 
 
+def _extract_valid_coverage_df(
+    series: KmallCoverageSeries,
+    *,
+    log: LogCallback | None = None,
+) -> pd.DataFrame:
+    """Filter a KMALL `#MRZ` coverage DataFrame to valid, non-null outer beam coordinates."""
+    df = series.data
+    req_cols = {"PortLat", "PortLon", "StbdLat", "StbdLon"}
+    if df.empty or not req_cols.issubset(df.columns):
+        return pd.DataFrame()
+
+    p_lat = pd.to_numeric(df["PortLat"], errors="coerce").to_numpy(dtype=float)
+    p_lon = pd.to_numeric(df["PortLon"], errors="coerce").to_numpy(dtype=float)
+    s_lat = pd.to_numeric(df["StbdLat"], errors="coerce").to_numpy(dtype=float)
+    s_lon = pd.to_numeric(df["StbdLon"], errors="coerce").to_numpy(dtype=float)
+
+    valid_mask = (
+        np.isfinite(p_lat)
+        & np.isfinite(p_lon)
+        & np.isfinite(s_lat)
+        & np.isfinite(s_lon)
+        & (np.abs(p_lat) <= 90.0)
+        & (np.abs(p_lon) <= 180.0)
+        & (np.abs(s_lat) <= 90.0)
+        & (np.abs(s_lon) <= 180.0)
+        & ~((np.abs(p_lat) < _ZERO_COORD_EPS) & (np.abs(p_lon) < _ZERO_COORD_EPS))
+        & ~((np.abs(s_lat) < _ZERO_COORD_EPS) & (np.abs(s_lon) < _ZERO_COORD_EPS))
+    )
+    dropped = int(len(df) - np.sum(valid_mask))
+    if dropped > 0:
+        emit_log(
+            log,
+            "warning",
+            f"Track map: skipped {dropped} null/invalid coverage swath(s) in {series.label}.",
+        )
+    if not np.any(valid_mask):
+        return pd.DataFrame()
+
+    out = df.loc[valid_mask].copy()
+    if "Datetime" in out.columns:
+        out["Datetime"] = pd.to_datetime(out["Datetime"], errors="coerce")
+        sort_cols = [
+            col for col in ("Datetime", "PingCnt", "SwathPos") if col in out.columns
+        ]
+        out = out.dropna(subset=["Datetime"]).sort_values(sort_cols, kind="mergesort")
+    return out.reset_index(drop=True)
+
+
+def _rolling_median_1d(values: np.ndarray, window: int) -> np.ndarray:
+    """Apply centered rolling median smoothing to a 1D float array."""
+    if window < 3 or len(values) < window:
+        return values
+    return (
+        pd.Series(values)
+        .rolling(window=window, center=True, min_periods=1)
+        .median()
+        .to_numpy(dtype=np.float64)
+    )
+
+
+def _downsample_coverage_slice(
+    p_lats: np.ndarray,
+    p_lons: np.ndarray,
+    s_lats: np.ndarray,
+    s_lons: np.ndarray,
+    max_pts: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Reduce a continuous coverage slice via block medians, preserving exact endpoints."""
+    n = len(p_lats)
+    if n <= max_pts or max_pts < 3:
+        return p_lats, p_lons, s_lats, s_lons
+
+    n_inner = max_pts - 2
+    inner_bins = np.array_split(np.arange(1, n - 1), n_inner)
+    out_p_lat = np.empty(max_pts, dtype=np.float64)
+    out_p_lon = np.empty(max_pts, dtype=np.float64)
+    out_s_lat = np.empty(max_pts, dtype=np.float64)
+    out_s_lon = np.empty(max_pts, dtype=np.float64)
+
+    out_p_lat[0], out_p_lon[0] = p_lats[0], p_lons[0]
+    out_s_lat[0], out_s_lon[0] = s_lats[0], s_lons[0]
+    out_p_lat[-1], out_p_lon[-1] = p_lats[-1], p_lons[-1]
+    out_s_lat[-1], out_s_lon[-1] = s_lats[-1], s_lons[-1]
+
+    for k, bin_idx in enumerate(inner_bins, start=1):
+        out_p_lat[k] = float(np.median(p_lats[bin_idx]))
+        out_p_lon[k] = float(np.median(p_lons[bin_idx]))
+        out_s_lat[k] = float(np.median(s_lats[bin_idx]))
+        out_s_lon[k] = float(np.median(s_lons[bin_idx]))
+
+    return out_p_lat, out_p_lon, out_s_lat, out_s_lon
+
+
+def _split_and_decimate_coverage_segments(
+    df: pd.DataFrame,
+    *,
+    max_points: int = _DEFAULT_MAX_COVERAGE_POINTS,
+    gap_break_sec: float = _DEFAULT_GAP_BREAK_SEC,
+    smooth_window: int = _DEFAULT_COVERAGE_SMOOTH_WINDOW,
+    max_jump_m: float = _DEFAULT_COVERAGE_MAX_JUMP_M,
+) -> tuple[list[dict[str, Any]], int]:
+    """Split coverage swaths at time/spatial gaps, smooth outer edges, and decimate cleanly."""
+    p_lats = df["PortLat"].to_numpy(dtype=float)
+    p_lons = df["PortLon"].to_numpy(dtype=float)
+    s_lats = df["StbdLat"].to_numpy(dtype=float)
+    s_lons = df["StbdLon"].to_numpy(dtype=float)
+    n = len(df)
+    if n == 0:
+        return [], 0
+
+    split_set: set[int] = {0, n}
+    if "Datetime" in df.columns and n > 1:
+        dt_sec = df["Datetime"].diff().dt.total_seconds().iloc[1:].to_numpy(dtype=float)
+        gap_locs = np.where(dt_sec > gap_break_sec)[0] + 1
+        split_set.update(int(i) for i in gap_locs)
+    if n > 1 and max_jump_m > 0.0:
+        mid_lats = 0.5 * (p_lats + s_lats)
+        mid_lons = 0.5 * (p_lons + s_lons)
+        dlat_m = np.diff(mid_lats) * 111_320.0
+        cos_lat = np.cos(np.deg2rad(0.5 * (mid_lats[:-1] + mid_lats[1:])))
+        dlon_m = np.diff(mid_lons) * 111_320.0 * cos_lat
+        step_m = np.hypot(dlat_m, dlon_m)
+        jump_locs = np.where(step_m > max_jump_m)[0] + 1
+        split_set.update(int(i) for i in jump_locs)
+
+    split_indices = sorted(split_set)
+    raw_slices = [
+        (split_indices[i], split_indices[i + 1])
+        for i in range(len(split_indices) - 1)
+        if split_indices[i + 1] > split_indices[i]
+    ]
+
+    budget = max(100, int(max_points))
+    segments: list[dict[str, Any]] = []
+    plotted_pings = 0
+    for start, end in raw_slices:
+        seg_len = end - start
+        sp_lat = _rolling_median_1d(p_lats[start:end], smooth_window)
+        sp_lon = _rolling_median_1d(p_lons[start:end], smooth_window)
+        ss_lat = _rolling_median_1d(s_lats[start:end], smooth_window)
+        ss_lon = _rolling_median_1d(s_lons[start:end], smooth_window)
+
+        if n > budget and seg_len > 3:
+            seg_budget = max(3, int(round(budget * (seg_len / n))))
+            sp_lat, sp_lon, ss_lat, ss_lon = _downsample_coverage_slice(
+                sp_lat, sp_lon, ss_lat, ss_lon, seg_budget
+            )
+
+        port_coords = [
+            [round(float(lat), 6), round(float(lon), 6)]
+            for lat, lon in zip(sp_lat, sp_lon, strict=True)
+        ]
+        stbd_coords = [
+            [round(float(lat), 6), round(float(lon), 6)]
+            for lat, lon in zip(ss_lat, ss_lon, strict=True)
+        ]
+        polygon = (
+            port_coords + list(reversed(stbd_coords)) if len(port_coords) >= 2 else []
+        )
+        segments.append(
+            {
+                "port": port_coords,
+                "stbd": stbd_coords,
+                "polygon": polygon,
+            }
+        )
+        plotted_pings += len(port_coords)
+
+    return segments, plotted_pings
+
+
 def make_kmall_track_map_html(
     position_series: dict[int, KmallSensorSeries],
     *,
     svp_casts: list[KmallSvpCast] | None = None,
+    coverage_series: dict[int, KmallCoverageSeries] | None = None,
     title: str = "KMALL Vessel Navigation Track",
     system_model: str = "",
     source_name: str = "",
     files_scanned: int = 1,
     max_points_per_track: int = _DEFAULT_MAX_TRACK_POINTS,
+    max_points_per_coverage: int = _DEFAULT_MAX_COVERAGE_POINTS,
     gap_break_sec: float = _DEFAULT_GAP_BREAK_SEC,
     log: LogCallback | None = None,
 ) -> tuple[str | None, int]:
-    """Build a standalone Leaflet HTML map of KMALL vessel navigation tracks (and optional SVPs).
+    """Build a standalone Leaflet HTML map of KMALL tracks, optional MBES coverage, and SVPs.
 
     Returns:
-        Tuple of ``(html_content_or_None, plotted_track_count)``.
-        Returns ``None`` when no position sensor contains valid non-null coordinates.
+        Tuple of ``(html_content_or_None, plotted_layer_count)`` where
+        ``plotted_layer_count`` is the number of plotted position tracks (or plotted
+        RX coverage layers when ``position_series`` is empty). Returns ``None`` when
+        neither position nor coverage contains valid non-null coordinates.
     """
     ordered_series = sorted(
         position_series.values(),
@@ -1259,11 +1456,131 @@ def make_kmall_track_map_html(
                         }
                     )
 
-    if not tracks_payload:
+    coverages_payload: list[dict[str, Any]] = []
+    if coverage_series:
+        from fgmg_survey_toolkit.core.readers.kmall import (
+            KmallCoverageSeries as _KmallCoverageSeries,
+        )
+        from fgmg_survey_toolkit.core.readers.kmall import (
+            build_combined_coverage_series,
+            compute_kmall_coverage_stats,
+        )
+
+        ordered_cov = sorted(coverage_series.values(), key=lambda c: c.rx_id)
+        combined_cov = build_combined_coverage_series(coverage_series)
+        cov_entries: list[tuple[KmallCoverageSeries, bool]] = []
+        if combined_cov is not None:
+            cov_entries.append((combined_cov, True))
+            cov_entries.extend((cov, False) for cov in ordered_cov)
+        else:
+            cov_entries.extend((cov, True) for cov in ordered_cov)
+
+        for cov_idx, (cov, visible_default) in enumerate(cov_entries):
+            valid_cov_df = _extract_valid_coverage_df(cov, log=log)
+            if valid_cov_df.empty:
+                continue
+            cov_segments, cov_plotted_pts = _split_and_decimate_coverage_segments(
+                valid_cov_df,
+                max_points=max_points_per_coverage,
+                gap_break_sec=gap_break_sec,
+            )
+            if not cov_segments:
+                continue
+            cov_color = _COVERAGE_COLORS[cov_idx % len(_COVERAGE_COLORS)]
+            cov_layer_name = f"MBES Coverage — {cov.label}"
+            cov_stats = compute_kmall_coverage_stats(
+                _KmallCoverageSeries(
+                    rx_id=cov.rx_id,
+                    label=cov.label,
+                    data=valid_cov_df,
+                    serial_number=cov.serial_number,
+                )
+            )
+            if cov.rx_id < 0:
+                rx_desc = cov.label
+            else:
+                sn_suffix = f", S/N {cov.serial_number}" if cov.serial_number else ""
+                rx_desc = f"{cov.label} (ID {cov.rx_id}{sn_suffix})"
+            cov_rows: list[tuple[str, str]] = [
+                ("RX Transducer", rx_desc),
+                (
+                    "Ping Cycles",
+                    f"{len(valid_cov_df):,} ({cov_plotted_pts:,} plotted)",
+                ),
+                ("Segments", str(len(cov_segments))),
+            ]
+            if cov_stats is not None:
+                cov_rows.extend(
+                    [
+                        (
+                            "Swath Width",
+                            f"median {cov_stats.median_width_m:.1f} m · "
+                            f"mean {cov_stats.mean_width_m:.1f} m "
+                            f"(P5–P95: {cov_stats.p05_width_m:.1f} – {cov_stats.p95_width_m:.1f} m)",
+                        ),
+                        (
+                            "Port Extent (re RP)",
+                            f"mean {cov_stats.mean_port_reach_m:.1f} m "
+                            f"(max {cov_stats.max_port_reach_m:.1f} m)",
+                        ),
+                        (
+                            "Stbd Extent (re RP)",
+                            f"mean {cov_stats.mean_stbd_reach_m:.1f} m "
+                            f"(max {cov_stats.max_stbd_reach_m:.1f} m)",
+                        ),
+                        (
+                            "Water Depth",
+                            f"median {cov_stats.median_depth_m:.1f} m · "
+                            f"mean {cov_stats.mean_depth_m:.1f} m "
+                            f"({cov_stats.min_depth_m:.1f} – {cov_stats.max_depth_m:.1f} m)",
+                        ),
+                    ]
+                )
+                if cov_stats.coverage_ratio is not None:
+                    cov_rows.append(
+                        ("Coverage Ratio", f"{cov_stats.coverage_ratio:.2f} × depth")
+                    )
+            if "Datetime" in valid_cov_df.columns and not valid_cov_df.empty:
+                c_start = pd.Timestamp(valid_cov_df["Datetime"].iloc[0]).strftime(
+                    "%Y-%m-%d %H:%M:%S UTC"
+                )
+                c_end = pd.Timestamp(valid_cov_df["Datetime"].iloc[-1]).strftime(
+                    "%Y-%m-%d %H:%M:%S UTC"
+                )
+                cov_rows.append(("Start", c_start))
+                cov_rows.append(("End", c_end))
+
+            cov_popup_html = (
+                f'<div class="svp-popup">'
+                f'<div class="svp-popup-header">'
+                f'<span class="cov-swatch" style="background:{cov_color};"></span>'
+                f"<strong>{_escape(cov_layer_name)}</strong></div>"
+                f'<table class="svp-popup-table">'
+                + "".join(
+                    f"<tr><th>{_escape(k)}</th><td>{_escape(v)}</td></tr>"
+                    for k, v in cov_rows
+                )
+                + "</table></div>"
+            )
+            coverages_payload.append(
+                {
+                    "rx_id": cov.rx_id,
+                    "label": cov.label,
+                    "name": cov_layer_name,
+                    "color": cov_color,
+                    "visible_by_default": visible_default,
+                    "port_tooltip": _escape(f"{cov.label} — Port Limit"),
+                    "stbd_tooltip": _escape(f"{cov.label} — Starboard Limit"),
+                    "segments": cov_segments,
+                    "popup_html": cov_popup_html,
+                }
+            )
+
+    if not tracks_payload and not coverages_payload:
         emit_log(
             log,
             "warning",
-            "Track map: no KMALL position sensor has valid non-null coordinates; skipping map HTML.",
+            "Track map: no KMALL position or coverage data has valid non-null coordinates; skipping map HTML.",
         )
         return None, 0
 
@@ -1309,12 +1626,16 @@ def make_kmall_track_map_html(
     if source_name:
         subtitle_parts.append(f"Source: {source_name}")
     subtitle_parts.append(f"{files_scanned} file(s)")
-    subtitle_parts.append(f"{len(tracks_payload)} position sensor(s)")
+    if tracks_payload:
+        subtitle_parts.append(f"{len(tracks_payload)} position sensor(s)")
     if primary_summary_dist_km is not None:
         subtitle_parts.append(
             f"{primary_summary_dist_km:.2f} km ({primary_summary_dist_km / 1.852:.2f} NM, "
             f"{primary_summary_epochs:,} epochs)"
         )
+    if coverages_payload:
+        rx_cov_count = sum(1 for c in coverages_payload if c["rx_id"] >= 0)
+        subtitle_parts.append(f"{rx_cov_count} MBES RX coverage(s)")
     if svp_markers_payload:
         subtitle_parts.append(f"{len(svp_markers_payload)} SVP cast(s)")
     subtitle_text = " · ".join(subtitle_parts)
@@ -1322,6 +1643,7 @@ def make_kmall_track_map_html(
     payload_json = _safe_json_for_script(
         {
             "tracks": tracks_payload,
+            "coverages": coverages_payload,
             "endpoints": endpoints_payload,
             "waypoints": waypoints_payload,
             "svp_casts": svp_markers_payload,
@@ -1330,6 +1652,7 @@ def make_kmall_track_map_html(
 
     safe_title = _escape(title)
     safe_subtitle = _escape(subtitle_text)
+    fit_btn_label = "Fit Track" if tracks_payload else "Fit Coverage"
     base_css = _base_map_css()
     base_layers_js = _base_map_layers_js()
 
@@ -1350,7 +1673,7 @@ def make_kmall_track_map_html(
     <h1>{safe_title}</h1>
     <p>{safe_subtitle}</p>
     <div class="map-toolbar">
-      <button type="button" class="map-btn" id="btn-fit-track">Fit Track</button>
+      <button type="button" class="map-btn" id="btn-fit-track">{fit_btn_label}</button>
       <button type="button" class="map-btn" id="btn-go-start">Start</button>
       <button type="button" class="map-btn" id="btn-go-end">End</button>
     </div>
@@ -1370,10 +1693,15 @@ def make_kmall_track_map_html(
 
 {base_layers_js}
 
-      const firstPt = DATA.tracks[0].segments[0][0];
+      const firstPt =
+        DATA.tracks.length > 0
+          ? DATA.tracks[0].segments[0][0]
+          : DATA.coverages[0].segments[0].port[0];
+      const canvasRenderer = L.canvas({{ padding: 0.5 }});
       const map = L.map("map", {{
         center: firstPt,
         zoom: 12,
+        preferCanvas: true,
         layers: [esriImageryLayer, openseamapLayer]
       }});
 
@@ -1381,6 +1709,64 @@ def make_kmall_track_map_html(
         "OpenSeaMap Seamarks": openseamapLayer
       }};
       const allBounds = L.latLngBounds([]);
+
+      (DATA.coverages || []).forEach(function (cov) {{
+        const covGroup = L.layerGroup();
+        cov.segments.forEach(function (seg) {{
+          if (seg.polygon && seg.polygon.length >= 4) {{
+            const fillPoly = L.polygon(seg.polygon, {{
+              renderer: canvasRenderer,
+              color: cov.color,
+              fillColor: cov.color,
+              fillOpacity: 0.16,
+              stroke: false,
+              interactive: true
+            }});
+            fillPoly.bindPopup(cov.popup_html, {{ maxWidth: 350, minWidth: 270 }});
+            fillPoly.addTo(covGroup);
+          }}
+          if (seg.port.length >= 2) {{
+            const portLine = L.polyline(seg.port, {{
+              renderer: canvasRenderer,
+              color: cov.color,
+              weight: 2.0,
+              opacity: 0.92
+            }});
+            portLine.bindTooltip(cov.port_tooltip, {{ sticky: true }});
+            portLine.bindPopup(cov.popup_html, {{ maxWidth: 350, minWidth: 270 }});
+            portLine.addTo(covGroup);
+
+            const stbdLine = L.polyline(seg.stbd, {{
+              renderer: canvasRenderer,
+              color: cov.color,
+              weight: 2.0,
+              opacity: 0.92
+            }});
+            stbdLine.bindTooltip(cov.stbd_tooltip, {{ sticky: true }});
+            stbdLine.bindPopup(cov.popup_html, {{ maxWidth: 350, minWidth: 270 }});
+            stbdLine.addTo(covGroup);
+          }} else if (seg.port.length === 1 && seg.stbd.length === 1) {{
+            const swathLine = L.polyline([seg.port[0], seg.stbd[0]], {{
+              renderer: canvasRenderer,
+              color: cov.color,
+              weight: 2.0,
+              opacity: 0.92
+            }});
+            swathLine.bindPopup(cov.popup_html, {{ maxWidth: 350, minWidth: 270 }});
+            swathLine.addTo(covGroup);
+          }}
+          seg.port.forEach(function (pt) {{
+            allBounds.extend(pt);
+          }});
+          seg.stbd.forEach(function (pt) {{
+            allBounds.extend(pt);
+          }});
+        }});
+        if (cov.visible_by_default) {{
+          covGroup.addTo(map);
+        }}
+        overlays[cov.name] = covGroup;
+      }});
 
       DATA.tracks.forEach(function (track) {{
         const opts = {{
@@ -1526,7 +1912,8 @@ def make_kmall_track_map_html(
 </body>
 </html>
 """
-    return html_doc, len(tracks_payload)
+    plotted_count = len(tracks_payload) if tracks_payload else len(coverages_payload)
+    return html_doc, plotted_count
 
 
 def write_kmall_track_map_html(
@@ -1534,27 +1921,31 @@ def write_kmall_track_map_html(
     output_path: Path,
     *,
     svp_casts: list[KmallSvpCast] | None = None,
+    coverage_series: dict[int, KmallCoverageSeries] | None = None,
     title: str = "KMALL Vessel Navigation Track",
     system_model: str = "",
     source_name: str = "",
     files_scanned: int = 1,
     max_points_per_track: int = _DEFAULT_MAX_TRACK_POINTS,
+    max_points_per_coverage: int = _DEFAULT_MAX_COVERAGE_POINTS,
     gap_break_sec: float = _DEFAULT_GAP_BREAK_SEC,
     log: LogCallback | None = None,
 ) -> Path | None:
-    """Write a Leaflet HTML navigation track map for KMALL position sensors, or None if invalid."""
-    html_doc, track_count = make_kmall_track_map_html(
+    """Write a Leaflet HTML track/coverage map for KMALL data, or None if no valid coords."""
+    html_doc, plotted_count = make_kmall_track_map_html(
         position_series,
         svp_casts=svp_casts,
+        coverage_series=coverage_series,
         title=title,
         system_model=system_model,
         source_name=source_name,
         files_scanned=files_scanned,
         max_points_per_track=max_points_per_track,
+        max_points_per_coverage=max_points_per_coverage,
         gap_break_sec=gap_break_sec,
         log=log,
     )
-    if html_doc is None or track_count == 0:
+    if html_doc is None or plotted_count == 0:
         return None
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -16,10 +16,13 @@ from plotly.subplots import make_subplots
 from fgmg_survey_toolkit.core.mapping import write_kmall_track_map_html
 from fgmg_survey_toolkit.core.models import LogCallback, ProgressCallback, emit_log
 from fgmg_survey_toolkit.core.readers.kmall import (
+    KmallCoverageStats,
     KmallInstallationInfo,
     KmallSensorSeries,
-    read_kmall_bundle,
+    build_combined_coverage_series,
+    compute_kmall_coverage_stats,
 )
+from fgmg_survey_toolkit.core.readers.mbes import read_mbes_bundle
 from fgmg_survey_toolkit.core.reporting import (
     COLOR_SV,
     escape_plotly_hover,
@@ -53,6 +56,7 @@ class KmallExtractorConfig:
     extract_heading: bool = True
     extract_motion: bool = True
     extract_runtime: bool = True
+    extract_coverage: bool = False
     resample_1hz: bool = True
     export_full_metadata: bool = True
     save_map: bool = True
@@ -71,6 +75,7 @@ class KmallExtractorResult:
     position_files: list[Path] = field(default_factory=list)
     heading_files: list[Path] = field(default_factory=list)
     motion_files: list[Path] = field(default_factory=list)
+    coverage_stats: list[KmallCoverageStats] = field(default_factory=list)
     map_html_file: Path | None = None
     motion_html_file: Path | None = None
     runtime_html_file: Path | None = None
@@ -339,20 +344,30 @@ def run_kmall_extractor(
         or config.extract_heading
         or config.extract_motion
         or config.extract_runtime
+        or config.extract_coverage
+        or config.save_map
+        or config.save_motion_html
     ):
         raise ValueError(
-            "Select at least one dataset to extract (SVP, Position, Heading, Motion, or Runtime Parameters)."
+            "Select at least one output to generate "
+            "(SVP, Position, Heading, Motion, Runtime Parameters, "
+            "MBES Coverage, Track Map HTML, or Motion Plot HTML)."
         )
 
     out_dir = Path(config.output_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    bundle = read_kmall_bundle(
+    need_position = config.extract_position or config.save_map
+    need_heading = (
+        config.extract_heading or config.extract_motion or config.save_motion_html
+    )
+    bundle = read_mbes_bundle(
         config.input_path,
         extract_svp=config.extract_svp,
-        extract_position=config.extract_position,
-        extract_heading=(config.extract_heading or config.extract_motion),
+        extract_position=need_position,
+        extract_heading=need_heading,
         extract_runtime=config.extract_runtime,
+        extract_coverage=config.extract_coverage,
         resample_1hz=config.resample_1hz,
         log=log,
         progress=(lambda p: progress(int(p * 0.8))) if progress else None,
@@ -561,28 +576,96 @@ def run_kmall_extractor(
                     else:
                         result.motion_files.append(att_path)
 
-    # 4. Interactive Vessel Navigation Track Map HTML (when position data is extracted)
-    if config.save_map and config.extract_position and bundle.position_series:
-        map_path = out_dir / f"{base_prefix}_Track_Map.html"
-        written_map = write_kmall_track_map_html(
-            bundle.position_series,
-            map_path,
-            svp_casts=bundle.svp_casts if config.extract_svp else None,
-            title=f"KMALL Navigation Track — {Path(config.input_path).name}",
-            system_model=bundle.installation.system_model,
-            source_name=Path(config.input_path).name,
-            files_scanned=len(bundle.source_files),
-            log=log,
-        )
-        if written_map is not None:
-            result.map_html_file = written_map
-            summary_lines.append(f"Track Map HTML: {written_map.name}")
-            emit_log(log, "success", f"Saved vessel track map HTML: {written_map}")
+    # 3b. MBES Swath Coverage (#MRZ) statistics summary (combined + per RX transducer)
+    if config.extract_coverage:
+        if not bundle.coverage_series:
+            emit_log(
+                log,
+                "warning",
+                "No valid #MRZ MBES coverage swaths found in input KMALL file(s).",
+            )
+            summary_lines.append("MBES Coverage (#MRZ): 0 valid swaths found")
+        else:
+            cov_items = []
+            combined_cov = build_combined_coverage_series(bundle.coverage_series)
+            if combined_cov is not None:
+                cov_items.append(combined_cov)
+            cov_items.extend(
+                cov_series
+                for _rx_id, cov_series in sorted(bundle.coverage_series.items())
+            )
+            for cov_series in cov_items:
+                cov_stats = compute_kmall_coverage_stats(cov_series)
+                if cov_stats is None:
+                    continue
+                result.coverage_stats.append(cov_stats)
+                ratio_str = (
+                    f", {cov_stats.coverage_ratio:.2f}x depth"
+                    if cov_stats.coverage_ratio is not None
+                    else ""
+                )
+                id_tag = "All RX" if cov_stats.rx_id < 0 else f"RX ID {cov_stats.rx_id}"
+                cov_line = (
+                    f"MBES Coverage [{cov_stats.label}, {id_tag}]: "
+                    f"{cov_stats.swath_count:,} pings | "
+                    f"width median {cov_stats.median_width_m:.1f} m / "
+                    f"mean {cov_stats.mean_width_m:.1f} m "
+                    f"(P5-P95 {cov_stats.p05_width_m:.1f} - {cov_stats.p95_width_m:.1f} m) | "
+                    f"Port mean {cov_stats.mean_port_reach_m:.1f} m / "
+                    f"Stbd mean {cov_stats.mean_stbd_reach_m:.1f} m | "
+                    f"depth median {cov_stats.median_depth_m:.1f} m "
+                    f"({cov_stats.min_depth_m:.1f} - {cov_stats.max_depth_m:.1f} m)"
+                    f"{ratio_str}"
+                )
+                summary_lines.append(cov_line)
+                emit_log(log, "success", cov_line)
+            if not config.save_map:
+                emit_log(
+                    log,
+                    "info",
+                    "Track Map HTML export is disabled; MBES coverage stats saved to summary text file.",
+                )
+
+    # 4. Interactive Vessel Navigation Track (& MBES Coverage) Map HTML
+    if config.save_map:
+        has_track_data = bool(bundle.position_series)
+        has_cov_data = config.extract_coverage and bool(bundle.coverage_series)
+        if not (has_track_data or has_cov_data):
+            emit_log(
+                log,
+                "warning",
+                "No #SPO position or #MRZ coverage records found for Vessel Track Map HTML.",
+            )
+        else:
+            map_path = out_dir / f"{base_prefix}_Track_Map.html"
+            written_map = write_kmall_track_map_html(
+                bundle.position_series,
+                map_path,
+                svp_casts=bundle.svp_casts if config.extract_svp else None,
+                coverage_series=(
+                    bundle.coverage_series if config.extract_coverage else None
+                ),
+                title=f"KMALL Navigation Track — {Path(config.input_path).name}",
+                system_model=bundle.installation.system_model,
+                source_name=Path(config.input_path).name,
+                files_scanned=len(bundle.source_files),
+                log=log,
+            )
+            if written_map is not None:
+                result.map_html_file = written_map
+                summary_lines.append(f"Track Map HTML: {written_map.name}")
+                emit_log(log, "success", f"Saved vessel track map HTML: {written_map}")
 
     # 5. Interactive Motion Time-Series HTML (Roll, Pitch, Heave)
-    if config.save_motion_html and config.extract_motion and bundle.heading_series:
+    if config.save_motion_html:
         has_motion_rows = any(not s.data.empty for s in bundle.heading_series.values())
-        if has_motion_rows:
+        if not has_motion_rows:
+            emit_log(
+                log,
+                "warning",
+                "No #SKM motion records found for Interactive Motion Plot HTML.",
+            )
+        else:
             motion_html_path = out_dir / f"{base_prefix}_Motion_Plot.html"
             include_js: bool | str = True if config.offline_html else "cdn"
             motion_fig = make_kmall_motion_plotly_figure(

@@ -31,6 +31,7 @@ from fgmg_survey_toolkit.core.readers.gnss import (
     read_heading_file,
 )
 from fgmg_survey_toolkit.core.readers.kmall import (
+    KmallCoverageSeries,
     KmallSensorSeries,
     parse_iop_text,
     read_kmall_bundle,
@@ -94,6 +95,129 @@ def _pack_mrz_ping(ping_cnt: int, sec: int, nsec: int = 0) -> bytes:
     """Pack a minimal `#MRZ` datagram carrying partition + cmnPart pingCnt."""
     body = struct.pack("<HHHH", 1, 1, 12, ping_cnt) + b"\x00" * 128
     return _pack_dgm(b"#MRZ", body, sec, nsec)
+
+
+def _pack_mrz_coverage_parts(
+    ping_cnt: int,
+    sec: int,
+    *,
+    rx_ind: int,
+    num_rx: int,
+    ping_lat: float,
+    ping_lon: float,
+    soundings: list[tuple[int, int, float, float, float, float]],
+    z_waterline: float = -5.0,
+    swath_pos: int = 0,
+    swaths_per_ping: int = 1,
+    nsec: int = 0,
+    split_parts: int = 1,
+    rej1_by_idx: dict[int, int] | None = None,
+    rt_clean_by_idx: dict[int, int] | None = None,
+) -> list[bytes]:
+    """Pack a spec-compliant `#MRZ` datagram into one or more partition datagrams.
+
+    Each tuple in ``soundings`` is ``(det_type, det_method, dlat, dlon, z_m, y_m)``.
+    """
+    mbody = struct.pack(
+        "<HHBBBBBBBB",
+        12,
+        ping_cnt,
+        num_rx * swaths_per_ping,
+        rx_ind + swath_pos * num_rx,
+        swaths_per_ping,
+        swath_pos,
+        0,
+        rx_ind,
+        num_rx,
+        0,
+    )
+    pinfo = bytearray(144)
+    struct.pack_into("<H", pinfo, 0, 144)
+    struct.pack_into("<HH", pinfo, 92, 1, 48)
+    struct.pack_into("<f", pinfo, 108, z_waterline)
+    struct.pack_into("<dd", pinfo, 124, ping_lat, ping_lon)
+    tx_sector = b"\x00" * 48
+
+    num_extra = sum(1 for s in soundings if s[0] == 1)
+    num_main = len(soundings) - num_extra
+    num_valid_main = sum(1 for s in soundings if s[0] == 0 and s[1] > 0)
+    rxinfo = struct.pack(
+        "<HHHHffffHHHH",
+        32,
+        num_main,
+        num_valid_main,
+        120,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0,
+        num_extra,
+        0,
+        0,
+    )
+
+    rej1_map = rej1_by_idx or {}
+    rt_map = rt_clean_by_idx or {}
+    snd_buf = bytearray()
+    for idx, (det_type, det_method, dlat, dlon, z_val, y_val) in enumerate(soundings):
+        rec = bytearray(120)
+        struct.pack_into(
+            "<HBBBB", rec, 0, idx, 0, det_type, det_method, rej1_map.get(idx, 0)
+        )
+        struct.pack_into("<ffff", rec, 88, dlat, dlon, z_val, y_val)
+        struct.pack_into("<b", rec, 112, rt_map.get(idx, 0))
+        snd_buf.extend(rec)
+
+    full_payload = mbody + bytes(pinfo) + tx_sector + rxinfo + bytes(snd_buf)
+    if split_parts <= 1:
+        return [_pack_dgm(b"#MRZ", struct.pack("<HH", 1, 1) + full_payload, sec, nsec)]
+
+    chunk_size = max(1, (len(full_payload) + split_parts - 1) // split_parts)
+    parts: list[bytes] = []
+    for part_idx in range(split_parts):
+        frag = full_payload[part_idx * chunk_size : (part_idx + 1) * chunk_size]
+        part_hdr = struct.pack("<HH", split_parts, part_idx + 1)
+        parts.append(_pack_dgm(b"#MRZ", part_hdr + frag, sec, nsec))
+    return parts
+
+
+def _pack_mrz_coverage_ping(
+    ping_cnt: int,
+    sec: int,
+    *,
+    rx_ind: int,
+    num_rx: int,
+    ping_lat: float,
+    ping_lon: float,
+    soundings: list[tuple[int, int, float, float, float, float]],
+    z_waterline: float = -5.0,
+    swath_pos: int = 0,
+    swaths_per_ping: int = 1,
+    nsec: int = 0,
+    split_parts: int = 1,
+    rej1_by_idx: dict[int, int] | None = None,
+    rt_clean_by_idx: dict[int, int] | None = None,
+) -> bytes:
+    """Pack a spec-compliant `#MRZ` datagram (single or multi-partition) with soundings."""
+    return b"".join(
+        _pack_mrz_coverage_parts(
+            ping_cnt,
+            sec,
+            rx_ind=rx_ind,
+            num_rx=num_rx,
+            ping_lat=ping_lat,
+            ping_lon=ping_lon,
+            soundings=soundings,
+            z_waterline=z_waterline,
+            swath_pos=swath_pos,
+            swaths_per_ping=swaths_per_ping,
+            nsec=nsec,
+            split_parts=split_parts,
+            rej1_by_idx=rej1_by_idx,
+            rt_clean_by_idx=rt_clean_by_idx,
+        )
+    )
 
 
 def _sample_iop_text(port_angle: str = "55.0", freq: str = "200kHz") -> str:
@@ -445,6 +569,8 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
             "--no-position",
             "--no-heading",
             "--no-motion",
+            "--no-map",
+            "--no-motion-html",
             "--runtime",
         ],
     )
@@ -452,6 +578,57 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
     assert list(rt_only_out.glob("*_Runtime_Parameters.html"))
     assert list(rt_only_out.glob("*_Runtime_Parameters.md"))
     assert not list(rt_only_out.glob("*_MOT_*.txt"))
+    assert not list(rt_only_out.glob("*_Track_Map.html"))
+    assert not list(rt_only_out.glob("*_Motion_Plot.html"))
+
+    # Map-only extraction CLI test (Track Map HTML without exporting Position ASCII or Coverage)
+    map_only_out = tmp_path / "cli_map_only"
+    cli_map_only = runner.invoke(
+        cli_app,
+        [
+            "kmall-extract",
+            str(kmall_file),
+            "--out",
+            str(map_only_out),
+            "--no-svp",
+            "--no-position",
+            "--no-heading",
+            "--no-motion",
+            "--no-runtime",
+            "--no-coverage",
+            "--no-motion-html",
+            "--map",
+        ],
+    )
+    assert cli_map_only.exit_code == 0, cli_map_only.output
+    assert list(map_only_out.glob("*_Track_Map.html"))
+    assert not list(map_only_out.glob("*_POS_*"))
+    assert not list(map_only_out.glob("*_Motion_Plot.html"))
+
+    # Motion-plot-only extraction CLI test (Motion HTML without exporting Motion ASCII)
+    mot_html_only_out = tmp_path / "cli_mot_html_only"
+    cli_mot_html_only = runner.invoke(
+        cli_app,
+        [
+            "kmall-extract",
+            str(kmall_file),
+            "--out",
+            str(mot_html_only_out),
+            "--no-svp",
+            "--no-position",
+            "--no-heading",
+            "--no-motion",
+            "--no-runtime",
+            "--no-coverage",
+            "--no-map",
+            "--motion-html",
+            "--cdn-html",
+        ],
+    )
+    assert cli_mot_html_only.exit_code == 0, cli_mot_html_only.output
+    assert list(mot_html_only_out.glob("*_Motion_Plot.html"))
+    assert not list(mot_html_only_out.glob("*_MOT_*.txt"))
+    assert not list(mot_html_only_out.glob("*_Track_Map.html"))
 
     # Motion-only extraction CLI test still generates Motion Plot HTML (and skips Track Map)
     mot_only_out = tmp_path / "cli_mot_only"
@@ -465,6 +642,8 @@ def test_kmall_extractor_tool_and_cli(tmp_path: Path) -> None:
             "--no-svp",
             "--no-position",
             "--no-heading",
+            "--no-runtime",
+            "--no-map",
             "--motion",
             "--minimal-csv",
             "--cdn-html",
@@ -616,9 +795,37 @@ def test_kmall_track_map_gap_splitting_null_filtering_and_xss() -> None:
         label='PosMV"><script>alert(1)</script>',
         data=df,
     )
+    cov_df = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(
+                [
+                    "2026-09-05 01:00:00",
+                    "2026-09-05 01:00:05",
+                    "2026-09-05 01:00:10",  # null (0,0) -> skipped
+                    "2026-09-05 01:05:00",  # >60s gap -> new segment
+                    "2026-09-05 01:05:05",
+                ]
+            ),
+            "PortLat": [54.100, 54.110, 0.0, 54.200, 54.210],
+            "PortLon": [8.098, 8.108, 0.0, 8.198, 8.208],
+            "StbdLat": [54.100, 54.110, 0.0, 54.200, 54.210],
+            "StbdLon": [8.102, 8.112, 0.0, 8.202, 8.212],
+            "PortReachM": [60.0, 62.0, 0.0, 65.0, 66.0],
+            "StbdReachM": [60.0, 62.0, 0.0, 65.0, 66.0],
+            "SwathWidthM": [120.0, 124.0, 0.0, 130.0, 132.0],
+            "MeanDepthM": [30.0, 31.0, 0.0, 32.0, 33.0],
+            "ValidSoundings": [256, 256, 0, 256, 256],
+        }
+    )
+    cov_series = KmallCoverageSeries(
+        rx_id=0,
+        label='RX1"><script>alert(3)</script>',
+        data=cov_df,
+    )
     logs: list[tuple[str, str]] = []
     html_doc, track_count = make_kmall_track_map_html(
         {1: series},
+        coverage_series={0: cov_series},
         title="Track </script><img src=x onerror=alert(2)>",
         log=lambda lvl, msg: logs.append((lvl, msg)),
     )
@@ -634,6 +841,322 @@ def test_kmall_track_map_gap_splitting_null_filtering_and_xss() -> None:
     assert len(payload["tracks"][0]["segments"]) == 2
     assert len(payload["tracks"][0]["segments"][0]) == 2
     assert len(payload["tracks"][0]["segments"][1]) == 2
+    assert len(payload["coverages"]) == 1
+    assert len(payload["coverages"][0]["segments"]) == 2
+    assert len(payload["coverages"][0]["segments"][0]["polygon"]) == 4
+
+
+def test_kmall_mrz_coverage_dual_rx_filtering_and_multipartition(
+    tmp_path: Path,
+) -> None:
+    t0 = int(datetime(2026, 9, 5, 3, 0, 0, tzinfo=UTC).timestamp())
+    chunks: list[bytes] = []
+
+    iip_text = (
+        "SYSTEM:EM 2040 - Single Tx dual Rx,"
+        "TRAI_RX1:S=101,"
+        "TRAI_RX2:S=102,"
+        "POSI_1:F=GGK;U=ACTIVE\x00"
+    ).encode("latin1")
+    chunks.append(
+        _pack_dgm(b"#IIP", struct.pack("<HHHHHH", 12, 0, 0, 0, 0, 0) + iip_text, t0)
+    )
+
+    for k in range(4):
+        ts = t0 + k * 2
+        lat = 54.0000 + k * 0.0010
+        lon = 8.0000
+        spo = struct.pack("<HHHH", 8, 0, 0x0641, 0) + struct.pack(
+            "<IIfddfff", ts, 0, 0.3, lat, lon, 3.0, 0.0, 45.0
+        )
+        chunks.append(_pack_dgm(b"#SPO", spo, ts))
+
+        # RX1 (Port head): valid normal detections span y = -80 m .. +2 m
+        # Include rejected (det_type=2), extra (det_type=1), and no-detection (det_method=0)
+        # outliers that MUST be ignored!
+        rx0_soundings = [
+            (2, 1, 0.0, -0.0500, 45.0, -200.0),  # Rejected -> excluded
+            (0, 0, 0.0, -0.0600, 45.0, -300.0),  # No detection -> excluded
+            (0, 2, 0.0, -0.0012, 45.0, -80.0),  # Valid outer Port
+            (0, 2, 0.0, -0.0006, 45.0, -40.0),  # Valid mid Port
+            (0, 1, 0.0, 0.00003, 45.0, 2.0),  # Valid inner Starboard overlap
+            (1, 1, 0.0, 0.0500, 45.0, 250.0),  # Extra -> excluded
+        ]
+        chunks.append(
+            _pack_mrz_coverage_ping(
+                1000 + k,
+                ts,
+                rx_ind=0,
+                num_rx=2,
+                ping_lat=lat,
+                ping_lon=lon,
+                soundings=rx0_soundings,
+                z_waterline=-5.0,
+                split_parts=2 if k == 2 else 1,  # Exercise 2-partition reassembly!
+            )
+        )
+
+        # RX2 (Starboard head): valid normal detections span y = -2 m .. +85 m
+        rx1_soundings = [
+            (0, 1, 0.0, -0.00003, 45.0, -2.0),  # Valid inner Port overlap
+            (0, 2, 0.0, 0.0006, 45.0, 40.0),  # Valid mid Starboard
+            (0, 2, 0.0, 0.0013, 45.0, 85.0),  # Valid outer Starboard
+            (2, 2, 0.0, 0.0400, 45.0, 220.0),  # Rejected -> excluded
+        ]
+        chunks.append(
+            _pack_mrz_coverage_ping(
+                1000 + k,
+                ts,
+                rx_ind=1,
+                num_rx=2,
+                ping_lat=lat,
+                ping_lon=lon,
+                soundings=rx1_soundings,
+                z_waterline=-5.0,
+                nsec=10_000_000,
+            )
+        )
+
+    kmall_file = tmp_path / "dual_rx_cov.kmall"
+    kmall_file.write_bytes(b"".join(chunks))
+
+    # Default scan leaves extract_coverage=False (fast path)
+    fast_bundle = read_kmall_bundle(kmall_file)
+    assert fast_bundle.coverage_series == {}
+
+    # Enabled coverage scan decodes both RX heads and excludes rejected/extra/no-det beams
+    bundle = read_kmall_bundle(kmall_file, extract_coverage=True)
+    assert bundle.installation.rx_transducers == {
+        0: "RX1 (S/N 101)",
+        1: "RX2 (S/N 102)",
+    }
+    assert sorted(bundle.coverage_series.keys()) == [0, 1]
+    rx0 = bundle.coverage_series[0]
+    rx1 = bundle.coverage_series[1]
+    assert rx0.label == "RX1 (Port)"
+    assert rx0.serial_number == "101"
+    assert rx1.label == "RX2 (Starboard)"
+    assert rx1.serial_number == "102"
+    assert len(rx0.data) == 4  # Includes the 2-partition reassembled ping!
+    assert len(rx1.data) == 4
+    assert rx0.data["SwathWidthM"].mean() == pytest.approx(82.0, abs=1e-3)
+    assert rx0.data["PortReachM"].mean() == pytest.approx(80.0, abs=1e-3)
+    assert rx0.data["StbdReachM"].mean() == pytest.approx(2.0, abs=1e-3)
+    assert rx0.data["MeanDepthM"].mean() == pytest.approx(50.0, abs=1e-3)
+    assert rx0.data["PortLon"].iloc[0] == pytest.approx(8.0 - 0.0012, abs=1e-6)
+    assert rx1.data["SwathWidthM"].mean() == pytest.approx(87.0, abs=1e-3)
+    assert rx1.data["StbdReachM"].mean() == pytest.approx(85.0, abs=1e-3)
+    assert rx1.data["StbdLon"].iloc[0] == pytest.approx(8.0 + 0.0013, abs=1e-6)
+
+    # Full KMALL Extractor run with extract_coverage=True
+    out_dir = tmp_path / "cov_out"
+    res = run_kmall_extractor(
+        KmallExtractorConfig(
+            input_path=kmall_file,
+            output_folder=out_dir,
+            extract_svp=False,
+            extract_position=True,
+            extract_heading=False,
+            extract_motion=False,
+            extract_runtime=False,
+            extract_coverage=True,
+            save_map=True,
+            save_motion_html=False,
+        )
+    )
+    # Combined (All RX) + RX1 + RX2
+    assert len(res.coverage_stats) == 3
+    assert res.coverage_stats[0].rx_id == -1
+    assert res.coverage_stats[0].mean_width_m == pytest.approx(165.0, abs=1e-3)
+    assert res.map_html_file is not None and res.map_html_file.is_file()
+    assert res.summary_file is not None and res.summary_file.is_file()
+
+    summary_txt = res.summary_file.read_text(encoding="utf-8")
+    assert (
+        "MBES Coverage [Combined (All RX), All RX]: 4 pings | width median 165.0 m"
+        in summary_txt
+    )
+    assert (
+        "MBES Coverage [RX1 (Port), RX ID 0]: 4 pings | width median 82.0 m"
+        in summary_txt
+    )
+    assert (
+        "MBES Coverage [RX2 (Starboard), RX ID 1]: 4 pings | width median 87.0 m"
+        in summary_txt
+    )
+
+    map_html = res.map_html_file.read_text(encoding="utf-8")
+    assert "preferCanvas: true" in map_html
+    data_match = re.search(r"const DATA = (\{.*?\});", map_html)
+    assert data_match is not None
+    map_data = json.loads(data_match.group(1))
+    assert len(map_data["coverages"]) == 3
+    assert map_data["coverages"][0]["name"] == "MBES Coverage — Combined (All RX)"
+    assert map_data["coverages"][0]["visible_by_default"] is True
+    assert map_data["coverages"][1]["name"] == "MBES Coverage — RX1 (Port)"
+    assert map_data["coverages"][1]["visible_by_default"] is False
+    assert map_data["coverages"][2]["name"] == "MBES Coverage — RX2 (Starboard)"
+    assert map_data["coverages"][2]["visible_by_default"] is False
+    assert len({c["color"] for c in map_data["coverages"]}) == 3
+    assert len(map_data["coverages"][0]["segments"][0]["port"]) == 4
+    assert len(map_data["coverages"][0]["segments"][0]["stbd"]) == 4
+    assert len(map_data["coverages"][0]["segments"][0]["polygon"]) == 8
+    assert "S/N 101" in map_data["coverages"][1]["popup_html"]
+    assert "mean 165.0 m" in map_data["coverages"][0]["popup_html"]
+    assert "mean 82.0 m" in map_data["coverages"][1]["popup_html"]
+    assert "mean 87.0 m" in map_data["coverages"][2]["popup_html"]
+
+    # Map + coverage CLI run without exporting Position ASCII files
+    cov_only_out = tmp_path / "cov_only_cli"
+    runner = CliRunner()
+    cli_res = runner.invoke(
+        cli_app,
+        [
+            "kmall-extract",
+            str(kmall_file),
+            "--out",
+            str(cov_only_out),
+            "--no-svp",
+            "--no-position",
+            "--no-heading",
+            "--no-motion",
+            "--no-runtime",
+            "--no-motion-html",
+            "--coverage",
+            "--map",
+        ],
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    assert "MBES Coverage:" in cli_res.output
+    cov_maps = list(cov_only_out.glob("*_Track_Map.html"))
+    assert len(cov_maps) == 1
+    assert not list(cov_only_out.glob("*_POS_*"))
+    cov_map_match = re.search(
+        r"const DATA = (\{.*?\});", cov_maps[0].read_text(encoding="utf-8")
+    )
+    assert cov_map_match is not None
+    cov_map_data = json.loads(cov_map_match.group(1))
+    assert len(cov_map_data["tracks"]) == 1
+    assert len(cov_map_data["coverages"]) == 3
+
+    # Coverage-only map rendering when a file has no #SPO records at all
+    cov_only_html, cov_only_count = make_kmall_track_map_html(
+        {}, coverage_series=bundle.coverage_series
+    )
+    assert cov_only_html is not None
+    assert cov_only_count == 3
+
+
+def test_kmall_mrz_dual_swath_consolidation_stray_trim_flags_and_interleaved_parts(
+    tmp_path: Path,
+) -> None:
+    """Verify MB-System-aligned #MRZ handling: dual-swath merging, flags, stray trim, and interleaved parts."""
+    t0 = int(datetime(2026, 9, 5, 4, 0, 0, tzinfo=UTC).timestamp())
+    chunks: list[bytes] = []
+
+    # 1. Build a 14-beam coherent swath (-100..-20 m) plus:
+    #    - isolated stray beam at -210 m (110 m gap -> trimmed)
+    #    - rejectionInfo1 != 0 beam at -250 m (-> excluded)
+    #    - realTimeCleanInfo != 0 beam at +180 m (-> excluded)
+    base_y = np.linspace(-100.0, -20.0, 14)
+    swath0_snd = [
+        (0, 2, 0.0, -0.0040, 80.0, -250.0),  # idx 0: rej1=4 -> excluded
+        (0, 2, 0.0, -0.0033, 80.0, -210.0),  # idx 1: stray 110m gap -> trimmed
+    ]
+    for yv in base_y:
+        swath0_snd.append((0, 2, 0.0, float(yv) * 1.5e-5, 80.0, float(yv)))
+    swath0_snd.append(
+        (0, 2, 0.0, 0.0028, 80.0, 180.0)
+    )  # idx 16: rt_clean=1 -> excluded
+
+    # Dual-swath Fore (SwathPos=0) and Aft (SwathPos=1) across PingCnt wraparound (65535 -> 0)
+    for step, ping_cnt in enumerate((65535, 0)):
+        ts = t0 + step * 2
+        lat = 54.0 + step * 0.0005
+        lon = 8.0
+        # Interleave 2-partition packets of SwathPos=0 (nsec=0) and SwathPos=1 (nsec=5_000_000)
+        parts_sp0 = _pack_mrz_coverage_parts(
+            ping_cnt,
+            ts,
+            rx_ind=0,
+            num_rx=1,
+            ping_lat=lat,
+            ping_lon=lon,
+            soundings=swath0_snd,
+            swath_pos=0,
+            swaths_per_ping=2,
+            nsec=0,
+            split_parts=2,
+            rej1_by_idx={0: 4},
+            rt_clean_by_idx={len(swath0_snd) - 1: 1},
+        )
+        # Aft swath reaches slightly wider (-108..-15 m) cleanly
+        aft_y = np.linspace(-108.0, -15.0, 14)
+        swath1_snd = [(0, 2, 0.0, float(yv) * 1.5e-5, 80.0, float(yv)) for yv in aft_y]
+        parts_sp1 = _pack_mrz_coverage_parts(
+            ping_cnt,
+            ts,
+            rx_ind=0,
+            num_rx=1,
+            ping_lat=lat,
+            ping_lon=lon,
+            soundings=swath1_snd,
+            swath_pos=1,
+            swaths_per_ping=2,
+            nsec=5_000_000,
+            split_parts=2,
+        )
+        # Interleave: sp0 part 1, sp1 part 1, sp0 part 2, sp1 part 2
+        chunks.extend([parts_sp0[0], parts_sp1[0], parts_sp0[1], parts_sp1[1]])
+
+    kmall_file = tmp_path / "dual_swath_interleaved.kmall"
+    kmall_file.write_bytes(b"".join(chunks))
+
+    bundle = read_kmall_bundle(
+        kmall_file,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=False,
+        extract_coverage=True,
+    )
+    assert list(bundle.coverage_series.keys()) == [0]
+    df = bundle.coverage_series[0].data
+    # 4 #MRZ packets (2 ping cycles x 2 swaths) consolidated into exactly 2 ping cycles
+    assert len(df) == 2
+    assert list(df["PingCnt"]) == [65535, 0]
+    # Outer bounds reflect merged Fore/Aft (-108..-15 m), with -250/-210/+180 all excluded
+    assert df["PortY_m"].iloc[0] == pytest.approx(-108.0, abs=1e-3)
+    assert df["StbdY_m"].iloc[0] == pytest.approx(-15.0, abs=1e-3)
+    assert df["SwathWidthM"].iloc[0] == pytest.approx(93.0, abs=1e-3)
+
+    # Verify rolling-median smoothing in mapping.py damps a single-ping 100m spike
+    n_pts = 15
+    spike_lons = np.full(n_pts, 7.9980, dtype=float)
+    spike_lons[7] = 7.9900  # Single-ping outlier spike
+    cov_df = pd.DataFrame(
+        {
+            "Datetime": pd.date_range("2026-09-05 04:00:00", periods=n_pts, freq="1s"),
+            "PortLat": np.linspace(54.0, 54.014, n_pts),
+            "PortLon": spike_lons,
+            "StbdLat": np.linspace(54.0, 54.014, n_pts),
+            "StbdLon": np.full(n_pts, 8.0020, dtype=float),
+            "PortReachM": np.full(n_pts, 120.0),
+            "StbdReachM": np.full(n_pts, 120.0),
+            "SwathWidthM": np.full(n_pts, 240.0),
+            "MeanDepthM": np.full(n_pts, 80.0),
+            "ValidSoundings": np.full(n_pts, 300),
+        }
+    )
+    html_doc, count = make_kmall_track_map_html(
+        {},
+        coverage_series={0: KmallCoverageSeries(rx_id=0, label="RX1", data=cov_df)},
+    )
+    assert html_doc is not None and count == 1
+    m = re.search(r"const DATA = (\{.*?\});", html_doc)
+    assert m is not None
+    plotted_port = json.loads(m.group(1))["coverages"][0]["segments"][0]["port"]
+    # The single-ping 7.9900 spike must be smoothed back to 7.9980 by rolling median
+    assert all(abs(pt[1] - 7.9980) < 1e-4 for pt in plotted_port)
 
 
 def test_direct_kmall_in_svp_dgnss_and_heading_tools(tmp_path: Path) -> None:
@@ -746,6 +1269,7 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
     assert vals["extract_heading"] is True
     assert vals["extract_motion"] is True
     assert vals["extract_runtime"] is True
+    assert vals["extract_coverage"] is False
     assert vals["resample_1hz"] is True
     assert vals["save_map"] is True
     assert vals["save_motion_html"] is True
@@ -781,6 +1305,7 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
             "extract_heading": False,
             "extract_motion": False,
             "extract_runtime": False,
+            "extract_coverage": True,
             "resample_1hz": False,
             "export_full_metadata": True,
             "save_map": False,
@@ -788,10 +1313,11 @@ def test_gui_kmall_extractor_and_cli_builder(tmp_path: Path) -> None:
             "offline_html": False,
         },
     )
-    assert "fgmg-survey kmall-extract" in cmd
+    assert "fgmg-survey mbes-extract" in cmd
     assert "--no-heading" in cmd
     assert "--no-motion" in cmd
     assert "--no-runtime" in cmd
+    assert "--coverage" in cmd
     assert "--native-rate" in cmd
     assert "--no-map" in cmd
     assert "--no-motion-html" in cmd
@@ -838,3 +1364,16 @@ def test_real_em2040_kmall_extraction_and_svp_report(tmp_path: Path) -> None:
     )
     assert svp_res.processed_count == 1
     assert svp_res.pdf_files[0].is_file()
+
+    cov_bundle = read_kmall_bundle(
+        REAL_KMALL_PATH,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=False,
+        extract_coverage=True,
+    )
+    assert 0 in cov_bundle.coverage_series and 1 in cov_bundle.coverage_series
+    assert len(cov_bundle.coverage_series[0].data) > 50
+    assert len(cov_bundle.coverage_series[1].data) > 50
+    assert cov_bundle.coverage_series[0].data["SwathWidthM"].mean() > 1.0
+    assert cov_bundle.coverage_series[1].data["SwathWidthM"].mean() > 1.0

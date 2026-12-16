@@ -56,7 +56,7 @@ SAMPLE_FOLDER_STRUCTURE = """YYYYMMDD_VESSEL_DGNSS_HDG_VERIF/
 ├── 06_Reports/                           # Default output folder (PDF, HTML, CSV, PNG)
 │   ├── YYYYMMDD_VESSEL_DGNSS_VERIF_<Obs>_<Ref>/
 │   └── YYYYMMDD_VESSEL_HDG_VERIF_<Obs>_<Baseline>/
-├── 07_SVP/                               # Optional: SVP casts (.unb, .asvp, .s01, .m1)
+├── 07_SVP/                               # Optional: SVP casts (.unb, .asvp, .s01, .m1, .kmall, .all)
 └── 08_Weather/                           # Optional: BOL-Weather workbooks (.xlsx)
 """
 
@@ -196,11 +196,24 @@ _HELP_HTML = f"""
     padding: 8px 12px;
     margin: 10px 0;
   }}
+  .release-banner {{
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 6px 10px;
+    margin: 6px 0 12px 0;
+    font-size: 12px;
+    color: #334155;
+  }}
 </style>
 </head>
 <body>
 
 <h1>FGMG Survey Toolkit v{__version__} — User Guide</h1>
+<div class="release-banner">
+  <b>Current Release:</b> <code>v{__version__}</code> &nbsp;&middot;&nbsp;
+  See <code>CHANGELOG.md</code> for full version history and release notes.
+</div>
 <p>
   QGIS-independent desktop GUI and batch CLI for hydrographic QC, calibration verification,
   and report generation (A4 PDF, PNG, CSV, and offline interactive Plotly HTML).
@@ -264,18 +277,18 @@ _HELP_HTML = f"""
   </tr>
   <tr>
     <td><b>SVP Report</b> &amp; <b>SVP Comparison</b></td>
-    <td><code>.unb</code> (HYO2 SSM), <code>.asvp</code> (Kongsberg), <code>.s01</code> &amp; <code>.m1</code> (MVP), <code>.kmall</code> (Kongsberg SIS)</td>
+    <td><code>.unb</code> (HYO2 SSM), <code>.asvp</code> (Kongsberg), <code>.s01</code> &amp; <code>.m1</code> (MVP), <code>.kmall</code> (Kongsberg SIS 5), <code>.all</code> (Kongsberg legacy EM)</td>
     <td>SVP Report accepts a single file or a folder searched recursively and exports A4 PDF, CSV, Plotly HTML, and an interactive Leaflet cast location map HTML. SVP Comparison compares any two formats on a 0.01 m overlapping depth grid.</td>
   </tr>
   <tr>
     <td><b>DGNSS Verification</b></td>
-    <td>NRCAN <code>.pos</code>, Inertial Explorer <code>.txt</code>, POS MV tab-separated <code>.txt</code>, Qinsy 3-col CSV <code>.txt</code>, Kongsberg <code>.kmall</code></td>
-    <td>Enable <i>Include Delta Histograms</i> for marginal dE/dN plots; choose Primary/Secondary KMALL position sensor under <i>Advanced Parameters</i>.</td>
+    <td>NRCAN <code>.pos</code>, Inertial Explorer <code>.txt</code>, POS MV tab-separated <code>.txt</code>, Qinsy 3-col CSV <code>.txt</code>, Kongsberg <code>.kmall</code> &amp; <code>.all</code></td>
+    <td>Enable <i>Include Delta Histograms</i> for marginal dE/dN plots; choose Primary/Secondary or Position System 1–3 under <i>Advanced Parameters</i> for <code>.kmall</code> / <code>.all</code> inputs.</td>
   </tr>
   <tr>
     <td><b>Heading Verification</b></td>
-    <td>Position &amp; Vector Antenna: <code>.pos</code> / IE <code>.txt</code> / POS MV <code>.txt</code>; Observed Heading: Qinsy 2-col CSV, POS MV <code>.txt</code>, or Kongsberg <code>.kmall</code></td>
-    <td>Meridian convergence is computed per epoch via <code>pyproj</code>; antenna adjustment auto-fills from the selected project baseline; choose Primary/Secondary KMALL heading sensor under <i>Advanced Parameters</i>.</td>
+    <td>Position &amp; Vector Antenna: <code>.pos</code> / IE <code>.txt</code> / POS MV <code>.txt</code>; Observed Heading: Qinsy 2-col CSV, POS MV <code>.txt</code>, or Kongsberg <code>.kmall</code> / <code>.all</code></td>
+    <td>Meridian convergence is computed per epoch via <code>pyproj</code>; antenna adjustment auto-fills from the selected project baseline; choose Primary/Secondary Kongsberg heading sensor (<code>#SKM</code> or <code>.all</code> <code>A</code>/<code>n</code>/<code>H</code>) under <i>Advanced Parameters</i>.</td>
   </tr>
   <tr>
     <td><b>System Comparison</b></td>
@@ -293,9 +306,9 @@ _HELP_HTML = f"""
     <td>Generates wind roses, 16-sector Wind Force Shares, Sea State (Douglas), Air Temp/Pressure, and Wind Speed (kn) as PDF, PNGs, CSV, and HTML.</td>
   </tr>
   <tr>
-    <td><b>KMALL Extractor</b></td>
-    <td>Kongsberg <code>.kmall</code> (single file or batch folder)</td>
-    <td>Fast seek-based extraction of <code>#SVP</code> (<code>.asvp</code>), Primary/Secondary <code>#SPO</code> Position (Qinsy-ready UTM &amp; Lat/Lon CSV), Primary/Secondary <code>#SKM</code> Heading &amp; Motion (Roll, Pitch, Heave) CSV (1 Hz or native rate), <code>#IOP</code> MBS Runtime Parameters (HTML + Markdown), interactive Leaflet vessel track map HTML, and WebGL Motion plot HTML.</td>
+    <td><b>Kongsberg MBES Extractor</b><br />(<code>.kmall</code> / <code>.all</code>)</td>
+    <td>Kongsberg <code>.kmall</code> (SIS 5) &amp; legacy <code>.all</code> (EM 120/122/300/302/710/712/1002/2000/2040/2040C/3000/3002; single file or mixed batch folder)</td>
+    <td>Fast seek-based extraction with automatic little-/big-endian detection: SVP (<code>#SVP</code> / <code>U</code> &rarr; <code>.asvp</code> &amp; CTD), Primary/Secondary Position (<code>#SPO</code> / <code>P</code>+<code>h</code> &rarr; Qinsy UTM &amp; Full CSV), Primary/Secondary Heading &amp; Motion (<code>#SKM</code> / <code>A</code>+<code>n</code>+<code>H</code>, 1 Hz or native rate), MBS Runtime Parameters (<code>#IOP</code> / binary <code>R</code> &rarr; HTML + Markdown), Canvas-accelerated Leaflet track map HTML (with optional combined All-RX &amp; per-RX achieved swath coverage from <code>#MRZ</code> or <code>XYZ88</code>/<code>Depth D</code>), and WebGL Motion plot HTML.</td>
   </tr>
 </table>
 
@@ -303,7 +316,7 @@ _HELP_HTML = f"""
 <pre># Convert legacy Setup.txt to a TOML project config
 fgmg-survey project import-setup 20260804_ARC_DGNSS_HDG_VERIF_Setup.txt -o Arctic_ISPRA.toml
 
-# Batch SVP Report on a folder of .unb / .asvp / .s01 / .m1 / .kmall casts
+# Batch SVP Report on a folder of .unb / .asvp / .s01 / .m1 / .kmall / .all casts
 fgmg-survey svp-report 07_SVP --project-file Arctic_ISPRA.toml --out 06_Reports/SVP
 
 # Compare two SVP casts (even across different formats)
@@ -326,8 +339,9 @@ fgmg-survey timeseries-qc sensor_log.csv --columns "Roll,Pitch,Heave" \
 # BOL-Weather Plots from .xlsx
 fgmg-survey weather-plots 08_Weather/VESSEL_BOL.xlsx --project-file Arctic_ISPRA.toml
 
-# Extract SVP (.asvp), Primary/Secondary Position (UTM), Heading & Motion from KMALL folder
-fgmg-survey kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz</pre>
+# Extract SVP, Position, Heading, Motion, Runtime &amp; Coverage from .kmall / .all folder
+# (legacy alias `kmall-extract` is also supported)
+fgmg-survey mbes-extract ./raw_mbes_folder --out ./mbes_ascii --1hz --coverage</pre>
 
 </body>
 </html>
@@ -367,7 +381,11 @@ class HelpPageWidget(QWidget):
         layout.setSpacing(8)
 
         toolbar = QHBoxLayout()
-        header = QLabel("<b>Help &amp; Workflow Guide</b>", self)
+        header = QLabel(
+            f"<b>Help &amp; Workflow Guide</b> "
+            f"<span style='color:#475569; font-size:12px;'>(Release v{__version__})</span>",
+            self,
+        )
         header.setStyleSheet("font-size: 16px; color: #012f66;")
         toolbar.addWidget(header)
         toolbar.addStretch(1)

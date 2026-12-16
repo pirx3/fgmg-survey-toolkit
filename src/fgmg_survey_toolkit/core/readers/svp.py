@@ -12,7 +12,7 @@ import pandas as pd
 from fgmg_survey_toolkit.core.models import LogCallback, SvpProfile, SvpStats
 
 SUPPORTED_SVP_EXTENSIONS: frozenset[str] = frozenset(
-    {".unb", ".asvp", ".s01", ".m1", ".kmall"}
+    {".unb", ".asvp", ".s01", ".m1", ".kmall", ".all"}
 )
 
 _UNB_DATA_ROW_RE = re.compile(r"^\s*\d+\s+[-+]?\d+(?:\.\d+)?\s+[-+]?\d+(?:\.\d+)?")
@@ -603,16 +603,18 @@ def read_kmall_svp_file(
     client_name: str = "",
     log: LogCallback | None = None,
 ) -> SvpProfile:
-    """Read the first `#SVP` sound velocity profile from a Kongsberg `.kmall` file."""
-    from fgmg_survey_toolkit.core.readers.kmall import read_kmall_svp_casts
+    """Read the first sound velocity profile from a Kongsberg `.kmall` or `.all` file."""
+    from fgmg_survey_toolkit.core.readers.mbes import read_mbes_svp_casts
 
-    casts = read_kmall_svp_casts(path, log=log)
+    casts = read_mbes_svp_casts(path, log=log)
+    is_all = path.suffix.lower() == ".all"
+    dgm_label = "U (SVP)" if is_all else "#SVP"
     if len(casts) > 1:
         _emit(
             log,
             "info",
-            f"{path.name}: contains {len(casts)} unique #SVP casts; using first cast "
-            f"(use KMALL Extractor to export all casts individually).",
+            f"{path.name}: contains {len(casts)} unique {dgm_label} casts; using first cast "
+            f"(use Kongsberg MBES Extractor to export all casts individually).",
         )
     cast = casts[0]
     df = _filter_depth(
@@ -622,11 +624,15 @@ def read_kmall_svp_file(
     )
     if df.empty:
         raise ValueError(
-            f"No valid SVP samples remain after filtering in KMALL file: {path.name}"
+            f"No valid SVP samples remain after filtering in Kongsberg file: {path.name}"
         )
 
     date_str = cast.timestamp_utc.strftime("%d/%m/%Y") if cast.timestamp_utc else None
     time_str = cast.timestamp_utc.strftime("%H:%M") if cast.timestamp_utc else None
+    if is_all:
+        probe_type = "Kongsberg ALL"
+    else:
+        probe_type = f"KMALL ({cast.sensor_format})" if cast.sensor_format else "KMALL"
     stats = compute_svp_stats(
         df,
         filename=path.name,
@@ -634,7 +640,7 @@ def read_kmall_svp_file(
         time_str=time_str,
         lat=cast.lat,
         lon=cast.lon,
-        probe_type=f"KMALL ({cast.sensor_format})" if cast.sensor_format else "KMALL",
+        probe_type=probe_type,
         vessel_name=vessel_name,
         project_name=project_name,
         client_name=client_name,
@@ -652,7 +658,7 @@ def read_svp_file(
     client_name: str = "",
     log: LogCallback | None = None,
 ) -> SvpProfile:
-    """Dispatch reading to UNB, ASVP, MVP S01, MVP M1, or Kongsberg KMALL reader."""
+    """Dispatch reading to UNB, ASVP, MVP S01, MVP M1, or Kongsberg KMALL/ALL reader."""
     ext = path.suffix.lower()
     if ext == ".unb":
         return read_unb_file(
@@ -694,7 +700,7 @@ def read_svp_file(
             client_name=client_name,
             log=log,
         )
-    if ext == ".kmall":
+    if ext in {".kmall", ".all"}:
         return read_kmall_svp_file(
             path,
             remove_zero_depth=remove_zero_depth,

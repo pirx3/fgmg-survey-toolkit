@@ -1,16 +1,16 @@
-# Kongsberg KMALL Implementation Guide
+# Kongsberg MBES (`.kmall` & Legacy `.all`) Implementation Guide
 
-FGMG Survey Toolkit includes native, high-speed support for **Kongsberg `.kmall`** multibeam binary files (Seafloor Information System — SIS v5), both through a dedicated **KMALL Extractor** tool (for batch ASCII export) and via direct `.kmall` input in **SVP Report**, **SVP Comparison**, **DGNSS Verification**, and **Heading Verification**.
+FGMG Survey Toolkit includes native, high-speed support for both **Kongsberg `.kmall`** (SIS 5) and **Kongsberg legacy `.all`** (EM 120/122/300/302/710/712/1002/2000/2040/2040C/3000/3002, EM Datagram Formats `850-160692/W`) multibeam binary files, both through the unified **Kongsberg MBES Extractor** (`mbes-extract`, alias `kmall-extract`) and via direct `.kmall` / `.all` input in **SVP Report**, **SVP Comparison**, **DGNSS Verification**, and **Heading Verification**.
 
 ---
 
 ## 1. Architecture & Performance
 
-The binary reader lives in [`src/fgmg_survey_toolkit/core/readers/kmall.py`](../src/fgmg_survey_toolkit/core/readers/kmall.py) and follows the **Kongsberg Maritime KMALL format specification (EMdgmFormat Rev J)** and **Val Schmidt's [`valschmidt/kmall`](https://github.com/valschmidt/kmall)** (BSD-2-Clause) parsing conventions.
+The binary reader lives in [`src/fgmg_survey_toolkit/core/readers/kmall.py`](../src/fgmg_survey_toolkit/core/readers/kmall.py) and follows the **Kongsberg Maritime KMALL format specification (EMdgmFormat Rev J)**, **Val Schmidt's [`valschmidt/kmall`](https://github.com/valschmidt/kmall)** (BSD-2-Clause) parsing conventions, and **MB-System's [`dwcaress/MB-System`](https://github.com/dwcaress/MB-System)** (`mbsys_kmbes.c` / `.fnv` / `mbview`) practices for dual-swath ping-cycle consolidation, beam-flag filtering, and swath footprint extraction.
 
 - **Zero extra dependencies:** Built purely on Python stdlib `struct` + `numpy` / `pandas` / `pyproj`.
-- **Seek-based skipping:** Every KMALL datagram begins with a 20-byte `EMdgmHeader` containing `numBytesDgm` (`uint32`) and `dgmType` (`4s`). Large bathymetry (`#MRZ`) and water-column (`#MWC`) packets — typically >95% of file size — are skipped via `file.seek()`.
-- **Vectorized `#SKM` decoding:** High-rate (100 Hz) `#SKM` motion/heading arrays are decoded directly from the binary buffer via a strided NumPy structured `dtype` (`np.frombuffer`) rather than per-sample Python loops.
+- **Seek-based skipping:** Every KMALL datagram begins with a 20-byte `EMdgmHeader` containing `numBytesDgm` (`uint32`) and `dgmType` (`4s`). By default, large bathymetry (`#MRZ`) and water-column (`#MWC`) packets — typically >95% of file size — are skipped via `file.seek()`.
+- **Vectorized `#SKM` & `#MRZ` decoding:** High-rate (100 Hz) `#SKM` motion/heading arrays — and optional `#MRZ` sounding blocks when `--coverage` is enabled — are decoded directly from the binary buffer via strided NumPy structured `dtype`s (`np.frombuffer`) rather than per-sample Python loops.
 - **Measured throughput:** Scanning and unpacking `#IIP`, `#SVP`, `#SPO` (9,000+ epochs), and `#SKM` (~180,000 attitude samples) from a **451 MB** EM2040 `.kmall` file completes in **~0.3 s**.
 
 ---
@@ -24,6 +24,18 @@ The binary reader lives in [`src/fgmg_survey_toolkit/core/readers/kmall.py`](../
 | **`#SVP`** | Sound Velocity Profile | 28-byte header (`numBytesCmnPart`, `numSamples`, `sensorFormat` e.g. `S00`/`S01`, `time_sec`, `lat`, `lon`) + 20-byte points (`<ffIff`: Depth, SV, padding, Temp, Salinity). Deduplicated across multi-file runs by `(timestamp, count, first_sv, last_sv, max_depth)`. |
 | **`#SPO`** | Position Sensor | 8-byte `EMdgmScommon` (`sensorSystem`, `sensorStatus`) + 40-byte `EMdgmSPOdataBlock` (`timeFromSensor_sec/nanosec`, `posFixQuality`, `correctedLat`, `correctedLong`, `SOG`, `COG`, `ellipsoidHeight`). Uses sensor timestamp when non-zero (falls back to datagram header time). Filters Kongsberg unavailable coordinate sentinels (`200.0°`). |
 | **`#SKM`** | Attitude / Heading (`#KMB`) | 12-byte `EMdgmSKMinfo` (`sensorSystem`, `sensorStatus`, `numSamplesArray`, `numBytesPerSample`) + strided 60-byte `KMbinary` headers (`time_sec/nanosec`, `lat`, `lon`, `height`, `roll`, `pitch`, `heading`, `heave`). |
+| **`#MRZ`** | MBES Swath Coverage *(optional)* | Reassembles single- or interleaved multi-partition `EMdgmMpartition` packets, reads `EMdgmMbody` (`pingCnt`, `swathAlongPosition`, `rxTransducerInd`), `EMdgmMRZ_pingInfo` (`latitude_deg`, `longitude_deg`, `z_waterLevelReRefPoint_m`), and strided `EMdgmMRZ_sounding` records via NumPy. Filters strictly to clean normal bottom detections (`detectionType == 0`, `detectionMethod > 0`, `rejectionInfo1 == 0`, `realTimeCleanInfo == 0`), trims isolated stray outer detections, consolidates dual-swath sub-pings per ping cycle, and builds both per-RX and combined multi-RX achieved coverage footprints. Disabled by default (`--coverage` / GUI checkbox). |
+
+### Legacy `.all` Datagram Mapping (`core/readers/all_reader.py`, Kongsberg `850-160692/W`)
+
+| Datagram | Purpose | Binary Struct / Notes |
+| --- | --- | --- |
+| **`I` (`0x49`) / `i` (`0x69`)** | Installation Parameters | Extracts EM model, `STC` configuration, primary & secondary RX system serial numbers (`SMH` / `R1S` / `R2S`), and sensor metadata. Auto-detects little- vs. big-endian byte order. |
+| **`R` (`0x52`)** | Runtime Parameters | Decodes the 33-byte binary runtime struct (depth/frequency mode, dual-swath, pulse form/length, max port/starboard angles & swath widths, beam spacing, TX/RX beamwidths, power, absorption, stabilization, and filter bitmasks) into human-readable `Section / Key` pairs for the HTML/Markdown runtime report. |
+| **`U` (`0x55`)** | Sound Velocity Profile | Extracts `N × 8 B` `(depth_u32 * depth_res_cm / 100, sv_u32 * 0.1)`, handles pre-Rev-S millisecond timestamp quirks, and attaches the file's active vessel coordinates for SVP mapping. |
+| **`P` (`0x50`) + `h` (`0x68`)** | Position & Height | Decodes Position Systems 1–3 (`lat / 2e7`, `lon / 1e7`, active bit `0x80`, NMEA sentence format) and merges active Height (`h`, cm) by timestamp. |
+| **`A` (`0x41`), `n` (`0x6E`), `H` (`0x48`)** | Attitude & Heading | Vectorized decoding of Roll/Pitch/Heave/Heading with Kongsberg active-channel bit polarity (`bit 0 = 1` heading active; `bits 1–3 = 0` roll/pitch/heave active); merges active standalone Heading (`H`) when needed or exposes it as an additional heading series. |
+| **`X` (`0x58`, XYZ88) + `D` (`0x44`, Depth)** | MBES Swath Coverage *(optional)* | Vectorized beam decoding (`(detInfo & 0x80) == 0` and `rtClean >= 0`), stray outer-beam trimming, dual-head RX separation (including SIS 5 same-serial dual-RX files), dual-swath pair consolidation, and WGS84 georeferencing from interpolated active Position (`P`) + embedded ping heading. |
 
 ### Primary vs. Secondary Sensor Resolution
 Kongsberg logs multiple position (`#SPO`) and motion/heading (`#SKM`) sensors distinguished by `sensorSystem` (`0` = System 1, `1` = System 2, …):
@@ -75,10 +87,10 @@ Accepts a **single `.kmall` file** or an **entire folder of `.kmall` files** (se
 | **Heading (Qinsy-ready)** | `<prefix>_HDG_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Heading` (UTC) |
 | **Motion (Roll/Pitch/Heave)** | `<prefix>_MOT_<Primary\|Secondary>_ID<n>_<1Hz\|native>.txt` | `Datetime,Roll,Pitch,Heave` (UTC) |
 | **Attitude (Full)** | `<prefix>_ATT_<Primary\|Secondary>_ID<n>_<1Hz\|native>_Full.csv` | `Datetime,Heading,Roll,Pitch,Heave` |
-| **Track Map HTML** | `<prefix>_Track_Map.html` | Interactive Leaflet map with Primary/Secondary `#SPO` track polylines, start/end & timestamp markers, extracted `#SVP` casts, and Esri/EMODnet/GEBCO/OpenSeaMap layers (`--map/--no-map`) |
+| **Track Map HTML** | `<prefix>_Track_Map.html` | Interactive Canvas-accelerated Leaflet map with Primary/Secondary `#SPO` track polylines, optional `#MRZ` achieved MBES swath coverage limits (Combined All-RX footprint visible by default on dual-RX systems + individually toggleable per-RX layers, along-track smoothed boundary polylines, semi-transparent fill, and median/P5–P95 swath stats popups, `--coverage`), start/end & timestamp markers, extracted `#SVP` casts, and Esri/EMODnet/GEBCO/OpenSeaMap layers (`--map/--no-map`) |
 | **Motion Plot HTML** | `<prefix>_Motion_Plot.html` | Interactive WebGL Plotly HTML time-series plot of Roll (°), Pitch (°), and Heave (m) for Primary/Secondary `#SKM` sensors with summary statistics table and sensor visibility buttons (`--motion-html/--no-motion-html`) |
 | **Runtime Parameters** | `<prefix>_Runtime_Parameters.html` & `.md` | 3-part MBS `#IOP` report: grouped ping/UTC change intervals (diff-highlighted, zero-ping clicks collapsed, identical states merged across files), constant baseline parameters table, and collapsible full parameter matrix (`--runtime/--no-runtime`) |
-| **Summary** | `<prefix>_kmall_summary.txt` | Echo sounder model, sensor inventory, epoch counts, and output filenames |
+| **Summary** | `<prefix>_kmall_summary.txt` | Echo sounder model, sensor inventory, epoch counts, optional per-RX achieved MBES swath coverage statistics (mean/min/max width, port/starboard reach, depth, coverage ratio), and output filenames |
 
 > **Tip — Primary vs. Secondary Comparison:** Run **KMALL Extractor** on a folder of `.kmall` files, then load the exported `POS_Primary_*_UTM.txt` and `POS_Secondary_*_UTM.txt` directly into **DGNSS Verification** (or `HDG_Primary_*.txt` and `HDG_Secondary_*.txt` into **System Comparison**) to compare the vessel's primary and backup sensors directly!
 
@@ -95,6 +107,9 @@ For quick single-file checks, `.kmall` files can be selected directly without pr
 ```bash
 # Batch-extract all .kmall files in a folder at 1 Hz whole-second UTC
 fgmg-survey kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz
+
+# Include per-RX achieved MBES swath coverage limits (#MRZ) on the Track Map & summary
+fgmg-survey kmall-extract ./raw_kmall_folder --out ./kmall_ascii --1hz --coverage
 
 # Extract only Heading at full native 100 Hz sensor rate (minimal Qinsy TXT only)
 fgmg-survey kmall-extract ./0189_20260905_005941.kmall \

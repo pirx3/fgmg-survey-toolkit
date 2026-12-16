@@ -256,9 +256,7 @@ def test_timeseries_qc_overlay_mode_and_sigma_limits(tmp_path: Path) -> None:
     # Column headers containing HTML tags / '%' are safely escaped in Plotly title and hovertemplate
     special_csv = tmp_path / "special.csv"
     special_csv.write_text(
-        "Datetime,O2 <pct> (%)\n"
-        "2026-09-05 10:00:00,98.1\n"
-        "2026-09-05 10:00:01,98.5\n",
+        "Datetime,O2 <pct> (%)\n2026-09-05 10:00:00,98.1\n2026-09-05 10:00:01,98.5\n",
         encoding="utf-8",
     )
     special_cfg = TimeSeriesQcConfig(

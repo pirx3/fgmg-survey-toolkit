@@ -202,18 +202,18 @@ SVP_REPORT_TOOL = ToolSpec(
     category="Sound Velocity",
     description=(
         "Generate A4 PDF reports, CSV summary statistics, optional PNGs, and "
-        "interactive Plotly HTML plots from a single SVP/KMALL file (.unb, .asvp, .s01, .m1, .kmall) "
+        "interactive Plotly HTML plots from a single SVP/MBES file (.unb, .asvp, .s01, .m1, .kmall, .all) "
         "or a batch folder."
     ),
     params=(
         ParamSpec(
             name="input_path",
-            label="Input SVP / KMALL File or Folder",
+            label="Input SVP / MBES File or Folder",
             kind="path_file_or_dir",
             required=True,
-            file_filter="SVP / KMALL Files (*.unb *.asvp *.s01 *.m1 *.kmall);;All Files (*)",
-            placeholder="Select a single .unb/.asvp/.s01/.m1/.kmall file or a folder of casts...",
-            help_text="Accepts a single cast/.kmall file or a folder searched recursively.",
+            file_filter="SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)",
+            placeholder="Select a single .unb/.asvp/.s01/.m1/.kmall/.all file or a folder of casts...",
+            help_text="Accepts a single cast/.kmall/.all file or a folder searched recursively.",
         ),
         ParamSpec(
             name="output_folder",
@@ -410,16 +410,16 @@ SVP_COMPARISON_TOOL = ToolSpec(
             label="Primary SVP File",
             kind="file",
             required=True,
-            file_filter="SVP / KMALL Files (*.unb *.asvp *.s01 *.m1 *.kmall);;All Files (*)",
-            placeholder="Select Primary/Reference cast (.unb, .asvp, .s01, .m1, .kmall)...",
+            file_filter="SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)",
+            placeholder="Select Primary/Reference cast (.unb, .asvp, .s01, .m1, .kmall, .all)...",
         ),
         ParamSpec(
             name="secondary_path",
             label="Secondary SVP File",
             kind="file",
             required=True,
-            file_filter="SVP / KMALL Files (*.unb *.asvp *.s01 *.m1 *.kmall);;All Files (*)",
-            placeholder="Select Secondary/Observed cast (.unb, .asvp, .s01, .m1, .kmall)...",
+            file_filter="SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)",
+            placeholder="Select Secondary/Observed cast (.unb, .asvp, .s01, .m1, .kmall, .all)...",
         ),
         ParamSpec(
             name="output_folder",
@@ -617,7 +617,7 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
     name="DGNSS Verification",
     category="Positioning QC",
     description=(
-        "Verify observed GNSS positions against PPP/reference positions (.pos, .kmall, "
+        "Verify observed GNSS positions against PPP/reference positions (.pos, .kmall, .all, "
         "Inertial Explorer, POS MV, or Qinsy TXT). Supports static/dynamic modes, "
         "optional marginal histograms, A4 PDF, PNG, CSV, and interactive WebGL HTML."
     ),
@@ -635,8 +635,8 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             label="Observed GNSS File",
             kind="file",
             required=True,
-            file_filter="GNSS / KMALL Files (*.txt *.pos *.csv *.kmall);;All Files (*)",
-            placeholder="Select Observed GNSS file (.txt, .pos, .kmall)...",
+            file_filter="GNSS / Kongsberg MBES Files (*.txt *.pos *.csv *.kmall *.all);;All Files (*)",
+            placeholder="Select Observed GNSS file (.txt, .pos, .kmall, .all)...",
         ),
         ParamSpec(
             name="observed_time_system",
@@ -657,8 +657,8 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             label="Reference GNSS File",
             kind="file",
             required=True,
-            file_filter="GNSS / KMALL Files (*.pos *.txt *.csv *.kmall);;All Files (*)",
-            placeholder="Select Reference PPP file (.pos, IE .txt, .kmall)...",
+            file_filter="GNSS / Kongsberg MBES Files (*.pos *.txt *.csv *.kmall *.all);;All Files (*)",
+            placeholder="Select Reference PPP file (.pos, IE .txt, .kmall, .all)...",
         ),
         ParamSpec(
             name="reference_time_system",
@@ -805,20 +805,20 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
         ),
         ParamSpec(
             name="kmall_position_sensor",
-            label="KMALL Position Sensor",
+            label="Kongsberg (.kmall / .all) Position Sensor",
             kind="enum",
             default=KMALL_POSITION_SENSOR_CHOICES[0],
             choices=KMALL_POSITION_SENSOR_CHOICES,
             advanced=True,
-            help_text="Used when a .kmall file is selected as input (Primary Active vs Secondary Passive).",
+            help_text="Used when a .kmall or .all file is selected as input (Primary Active vs Secondary Passive).",
         ),
         ParamSpec(
             name="kmall_resample_1hz",
-            label="Resample KMALL to 1 Hz",
+            label="Resample Kongsberg (.kmall / .all) to 1 Hz",
             kind="bool",
             default=True,
             advanced=True,
-            help_text="Interpolate KMALL #SPO timestamps to whole seconds for 1 Hz PPP alignment.",
+            help_text="Interpolate Kongsberg position timestamps to whole seconds for 1 Hz PPP alignment.",
         ),
         ParamSpec(
             name="offline_html",
@@ -993,8 +993,8 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             label="Observed Heading File",
             kind="file",
             required=True,
-            file_filter="Heading / KMALL Files (*.txt *.csv *.kmall);;All Files (*)",
-            placeholder="Select Observed Heading file (Qinsy .txt, POS MV .txt, or .kmall)...",
+            file_filter="Heading / Kongsberg MBES Files (*.txt *.csv *.kmall *.all);;All Files (*)",
+            placeholder="Select Observed Heading file (Qinsy .txt, POS MV .txt, .kmall, or .all)...",
         ),
         ParamSpec(
             name="observed_hdg_time_system",
@@ -1174,20 +1174,20 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
         ),
         ParamSpec(
             name="kmall_heading_sensor",
-            label="KMALL Heading Sensor",
+            label="Kongsberg (.kmall / .all) Heading Sensor",
             kind="enum",
             default=KMALL_HEADING_SENSOR_CHOICES[0],
             choices=KMALL_HEADING_SENSOR_CHOICES,
             advanced=True,
-            help_text="Used when a .kmall file is selected as Observed Heading (Primary Active vs Secondary Passive).",
+            help_text="Used when a .kmall or .all file is selected as Observed Heading (Primary Active vs Secondary Passive).",
         ),
         ParamSpec(
             name="kmall_resample_1hz",
-            label="Resample KMALL to 1 Hz",
+            label="Resample Kongsberg (.kmall / .all) to 1 Hz",
             kind="bool",
             default=True,
             advanced=True,
-            help_text="Circularly interpolate 100 Hz KMALL #SKM heading to whole seconds for 1 Hz PPP alignment.",
+            help_text="Circularly interpolate Kongsberg heading to whole seconds for 1 Hz PPP alignment.",
         ),
         ParamSpec(
             name="offline_html",
@@ -1840,7 +1840,7 @@ def _run_kmall_extractor_tool(
     output_folder = _opt_path(values.get("output_folder"))
     if input_path is None:
         raise ValueError(
-            "Please select a .kmall file or folder containing .kmall files."
+            "Please select a Kongsberg .kmall / .all file or folder containing MBES files."
         )
     if output_folder is None:
         raise ValueError("Please select an output folder.")
@@ -1853,6 +1853,7 @@ def _run_kmall_extractor_tool(
         extract_heading=bool(values.get("extract_heading", True)),
         extract_motion=bool(values.get("extract_motion", True)),
         extract_runtime=bool(values.get("extract_runtime", True)),
+        extract_coverage=bool(values.get("extract_coverage", False)),
         resample_1hz=bool(values.get("resample_1hz", True)),
         export_full_metadata=bool(values.get("export_full_metadata", True)),
         save_map=bool(values.get("save_map", True)),
@@ -1868,9 +1869,14 @@ def _run_kmall_extractor_tool(
     return ToolRunOutput(
         output_folder=result.output_folder,
         summary=(
-            f"Scanned {result.files_scanned} KMALL file(s) → "
+            f"Scanned {result.files_scanned} Kongsberg MBES file(s) → "
             f"{len(result.svp_files)} SVP, {len(result.position_files)} position, "
             f"{len(result.heading_files)} heading, {len(result.motion_files)} motion file(s)"
+            + (
+                f", {len(result.coverage_stats)} RX coverage layer(s)"
+                if result.coverage_stats
+                else ""
+            )
             + (
                 ", runtime params HTML/MD."
                 if result.runtime_html_file is not None
@@ -1886,22 +1892,24 @@ def _run_kmall_extractor_tool(
 
 KMALL_EXTRACTOR_TOOL = ToolSpec(
     tool_id="kmall_extractor",
-    name="KMALL Extractor",
+    name="Kongsberg MBES Extractor (.kmall / .all)",
     category="Data Extraction",
     description=(
         "Extract Sound Velocity Profiles (.asvp), Primary/Secondary Position (Qinsy-ready UTM "
-        "and Lat/Lon CSV), Primary/Secondary Heading (Qinsy-ready CSV), and Motion "
-        "(Timestamp, Roll, Pitch, Heave) from a single Kongsberg .kmall file or batch folder."
+        "and Lat/Lon CSV), Primary/Secondary Heading (Qinsy-ready CSV), Motion "
+        "(Timestamp, Roll, Pitch, Heave), MBS Runtime Parameters (#IOP / .all R), and optional "
+        "achieved MBES swath coverage (#MRZ / .all XYZ88 & Depth D) from Kongsberg .kmall or "
+        "legacy .all files or batch folders."
     ),
     params=(
         ParamSpec(
             name="input_path",
-            label="Input KMALL File or Folder",
+            label="Input Kongsberg (.kmall / .all) File or Folder",
             kind="path_file_or_dir",
             required=True,
-            file_filter="Kongsberg KMALL Files (*.kmall);;All Files (*)",
-            placeholder="Select a single .kmall file or a folder of .kmall files...",
-            help_text="Accepts a single .kmall file or a folder searched recursively and merged in chronological order.",
+            file_filter="Kongsberg MBES Files (*.kmall *.all);;KMALL Files (*.kmall);;Legacy ALL Files (*.all);;All Files (*)",
+            placeholder="Select a .kmall / .all file or a folder of Kongsberg MBES files...",
+            help_text="Accepts a single .kmall / .all file or a folder searched recursively and merged in chronological order.",
         ),
         ParamSpec(
             name="output_folder",
@@ -1946,6 +1954,17 @@ KMALL_EXTRACTOR_TOOL = ToolSpec(
             help_text="Extracts Kongsberg #IOP runtime parameters grouped by ping/time intervals into HTML and Markdown tables.",
         ),
         ParamSpec(
+            name="extract_coverage",
+            label="Extract MBES Swath Coverage for Map (#MRZ / XYZ88)",
+            kind="bool",
+            default=False,
+            help_text=(
+                "Decodes #MRZ (.kmall) or XYZ88/Depth D (.all) valid detections to plot "
+                "combined and per-RX achieved swath coverage limits on the Leaflet Track Map "
+                "and add swath statistics to the summary (disabled by default for faster scans)."
+            ),
+        ),
+        ParamSpec(
             name="resample_1hz",
             label="Resample Position, Heading & Motion to 1 Hz",
             kind="bool",
@@ -1957,14 +1976,22 @@ KMALL_EXTRACTOR_TOOL = ToolSpec(
             label="Vessel Track Map HTML (Leaflet)",
             kind="bool",
             default=True,
-            help_text="Export interactive Leaflet HTML map showing vessel navigation track polyline(s) and extracted SVP casts.",
+            help_text=(
+                "Export interactive Leaflet HTML map showing vessel navigation track "
+                "polyline(s), optional per-RX MBES coverage, and extracted SVP casts "
+                "(works standalone without exporting Position ASCII files)."
+            ),
         ),
         ParamSpec(
             name="save_motion_html",
             label="Interactive Motion Plot HTML (Roll / Pitch / Heave)",
             kind="bool",
             default=True,
-            help_text="Export interactive WebGL Plotly HTML time-series plot of Roll, Pitch, and Heave with summary statistics.",
+            help_text=(
+                "Export interactive WebGL Plotly HTML time-series plot of Roll, Pitch, "
+                "and Heave with summary statistics (works standalone without exporting "
+                "Motion ASCII files)."
+            ),
         ),
         ParamSpec(
             name="export_full_metadata",

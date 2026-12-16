@@ -1,12 +1,16 @@
-"""Kongsberg KMALL binary reader for SVP (#SVP), Position (#SPO), and Heading/Attitude (#SKM).
+"""Kongsberg KMALL binary reader for SVP (#SVP), Position (#SPO), Attitude (#SKM), and MBES Coverage (#MRZ).
 
 Implements fast, seek-based binary datagram parsing following the Kongsberg Maritime
-KMALL format specification (EMdgmFormat Rev J) and Val Schmidt's `kmall` Python reader
-conventions (https://github.com/valschmidt/kmall, BSD-2-Clause License).
+KMALL format specification (EMdgmFormat Rev J), Val Schmidt's `kmall` Python reader
+conventions (https://github.com/valschmidt/kmall, BSD-2-Clause License), and MB-System's
+`mbsys_kmbes.c` / `mbr_kemkmall.c` practices (https://github.com/dwcaress/MB-System) for
+dual-swath ping-cycle consolidation and Kongsberg beam-flag filtering.
 
-Only target datagrams (#IIP, #SVP, #SPO, #SKM) are unpacked; large bathymetry (#MRZ)
-and water-column (#MWC) packets are skipped via `seek()`, achieving ~0.2-0.5 s per
-450 MB file with zero extra third-party dependencies.
+By default only target datagrams (#IIP, #IOP, #SVP, #SPO, #SKM) are unpacked; large
+bathymetry (#MRZ) and water-column (#MWC) packets are skipped via `seek()`, achieving
+~0.2-0.5 s per 450 MB file with zero extra third-party dependencies. When
+`extract_coverage=True`, `#MRZ` soundings are decoded via vectorized NumPy views to
+extract per-RX and combined outer swath limits.
 """
 
 from __future__ import annotations
@@ -51,12 +55,29 @@ _SPO_DATA_STRUCT = struct.Struct("<IIfddfff")
 _SKM_INFO_STRUCT = struct.Struct("<HBBHHHBB")
 # First 60 bytes of each KMbinary sample inside #SKM
 _KMB_STRUCT = struct.Struct("<4sHHIIIddfffff")
+# #MRZ partition header (4 bytes): numOfDgms, dgmNum (EMdgmMpartition_def)
+_MRZ_PART_STRUCT = struct.Struct("<HH")
+# #MRZ common body part (12 bytes): EMdgmMbody_def
+_MRZ_CMN_STRUCT = struct.Struct("<HHBBBBBBBB")
+# #MRZ rxInfo block (32 bytes): EMdgmMRZ_rxInfo_def
+_MRZ_RXINFO_STRUCT = struct.Struct("<HHHHffffHHHH")
+# #MRZ pingInfo offsets (EMdgmMRZ_pingInfo_def, #pragma pack(4))
+_MRZ_PINFO_MIN_SIZE = 144
+_MRZ_PINFO_TX_SECTORS_OFFSET = 92
+_MRZ_PINFO_WATERLEVEL_OFFSET = 108
+_MRZ_PINFO_LATLON_OFFSET = 124
+# #MRZ sounding record minimum size (EMdgmMRZ_sounding_def, standard = 120 bytes)
+_MRZ_SND_MIN_SIZE = 104
+_MRZ_MAX_DELTA_DEG = 5.0
+_MRZ_MAX_ACROSS_M = 100_000.0
+_MRZ_MAX_DEPTH_M = 20_000.0
 
 KMALL_POSITION_SENSOR_CHOICES: tuple[str, ...] = (
     "Primary (Active)",
     "Secondary (Passive)",
     "Position System 1 (ID 0)",
     "Position System 2 (ID 1)",
+    "Position System 3 (ID 2)",
 )
 
 KMALL_HEADING_SENSOR_CHOICES: tuple[str, ...] = (
@@ -87,6 +108,7 @@ class KmallInstallationInfo:
     system_model: str = ""
     position_sensors: dict[int, KmallSensorMeta] = field(default_factory=dict)
     attitude_sensors: dict[int, KmallSensorMeta] = field(default_factory=dict)
+    rx_transducers: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -148,6 +170,213 @@ class KmallSensorSeries:
 
 
 @dataclass(slots=True)
+class KmallCoverageSeries:
+    """Achieved MBES outer swath coverage limits for one RX transducer (or combined) from `#MRZ`."""
+
+    rx_id: int
+    label: str
+    data: pd.DataFrame
+    serial_number: str = ""
+
+
+@dataclass(slots=True)
+class KmallCoverageStats:
+    """Summary statistics for achieved MBES swath coverage of one RX transducer (or combined)."""
+
+    rx_id: int
+    label: str
+    swath_count: int
+    mean_width_m: float
+    min_width_m: float
+    max_width_m: float
+    mean_port_reach_m: float
+    max_port_reach_m: float
+    mean_stbd_reach_m: float
+    max_stbd_reach_m: float
+    mean_depth_m: float
+    min_depth_m: float
+    max_depth_m: float
+    coverage_ratio: float | None
+    mean_valid_soundings: float
+    median_width_m: float = 0.0
+    p05_width_m: float = 0.0
+    p95_width_m: float = 0.0
+    median_depth_m: float = 0.0
+
+
+def compute_kmall_coverage_stats(
+    series: KmallCoverageSeries,
+) -> KmallCoverageStats | None:
+    """Compute achieved swath width, port/starboard reach, and depth statistics."""
+    df = series.data
+    if df.empty:
+        return None
+    widths = pd.to_numeric(df["SwathWidthM"], errors="coerce").to_numpy(dtype=float)
+    port_r = pd.to_numeric(df["PortReachM"], errors="coerce").to_numpy(dtype=float)
+    stbd_r = pd.to_numeric(df["StbdReachM"], errors="coerce").to_numpy(dtype=float)
+    depths = pd.to_numeric(df["MeanDepthM"], errors="coerce").to_numpy(dtype=float)
+    valid_snd = (
+        pd.to_numeric(df["ValidSoundings"], errors="coerce").to_numpy(dtype=float)
+        if "ValidSoundings" in df.columns
+        else np.zeros(len(df), dtype=float)
+    )
+    mask = (
+        np.isfinite(widths)
+        & np.isfinite(port_r)
+        & np.isfinite(stbd_r)
+        & np.isfinite(depths)
+    )
+    if not np.any(mask):
+        return None
+    w = widths[mask]
+    pr = port_r[mask]
+    sr = stbd_r[mask]
+    d = depths[mask]
+    vs = valid_snd[mask]
+    mean_w = float(np.mean(w))
+    med_w = float(np.median(w))
+    p05_w = float(np.percentile(w, 5))
+    p95_w = float(np.percentile(w, 95))
+    mean_d = float(np.mean(d))
+    med_d = float(np.median(d))
+    ratio = (mean_w / mean_d) if mean_d > 0.1 else None
+    return KmallCoverageStats(
+        rx_id=series.rx_id,
+        label=series.label,
+        swath_count=int(len(w)),
+        mean_width_m=mean_w,
+        min_width_m=float(np.min(w)),
+        max_width_m=float(np.max(w)),
+        mean_port_reach_m=float(np.mean(pr)),
+        max_port_reach_m=float(np.max(pr)),
+        mean_stbd_reach_m=float(np.mean(sr)),
+        max_stbd_reach_m=float(np.max(sr)),
+        mean_depth_m=mean_d,
+        min_depth_m=float(np.min(d)),
+        max_depth_m=float(np.max(d)),
+        coverage_ratio=ratio,
+        mean_valid_soundings=float(np.mean(vs)) if len(vs) > 0 else 0.0,
+        median_width_m=med_w,
+        p05_width_m=p05_w,
+        p95_width_m=p95_w,
+        median_depth_m=med_d,
+    )
+
+
+def _consolidate_coverage_cycles(
+    df_cov: pd.DataFrame,
+    *,
+    max_cycle_dt_sec: float = 1.0,
+    sum_valid_soundings: bool = False,
+) -> pd.DataFrame:
+    """Merge `#MRZ` rows belonging to the same ping cycle into one unified outer envelope.
+
+    Uses a monotonic cycle ID (`PingCnt` change or `EpochSec` gap > `max_cycle_dt_sec`)
+    so 16-bit `PingCnt` wraparound (65535 -> 0) never merges distant pings.
+    """
+    if df_cov.empty or len(df_cov) < 2:
+        return df_cov.reset_index(drop=True)
+
+    ordered = df_cov.sort_values(
+        ["EpochSec", "PingCnt", "SwathPos"], kind="mergesort"
+    ).reset_index(drop=True)
+    ping_changed = ordered["PingCnt"].ne(ordered["PingCnt"].shift())
+    time_jumped = ordered["EpochSec"].diff().fillna(0.0) > max_cycle_dt_sec
+    cycle_id = (ping_changed | time_jumped).cumsum()
+
+    if int(cycle_id.nunique()) == len(ordered):
+        return ordered
+
+    grouped = ordered.groupby(cycle_id, sort=True)
+    port_idx = grouped["PortY_m"].idxmin().to_numpy()
+    stbd_idx = grouped["StbdY_m"].idxmax().to_numpy()
+
+    port_y = ordered.loc[port_idx, "PortY_m"].to_numpy(dtype=np.float64)
+    stbd_y = ordered.loc[stbd_idx, "StbdY_m"].to_numpy(dtype=np.float64)
+    mean_epoch = grouped["EpochSec"].mean().to_numpy(dtype=np.float64)
+    valid_snd = (
+        grouped["ValidSoundings"].sum().to_numpy(dtype=np.int64)
+        if sum_valid_soundings
+        else np.rint(
+            grouped["ValidSoundings"].mean().to_numpy(dtype=np.float64)
+        ).astype(np.int64)
+    )
+
+    merged = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(mean_epoch, unit="s"),
+            "EpochSec": mean_epoch,
+            "PingCnt": grouped["PingCnt"].first().to_numpy(dtype=np.int64),
+            "SwathPos": np.zeros(len(mean_epoch), dtype=np.int64),
+            "PortLat": ordered.loc[port_idx, "PortLat"].to_numpy(dtype=np.float64),
+            "PortLon": ordered.loc[port_idx, "PortLon"].to_numpy(dtype=np.float64),
+            "StbdLat": ordered.loc[stbd_idx, "StbdLat"].to_numpy(dtype=np.float64),
+            "StbdLon": ordered.loc[stbd_idx, "StbdLon"].to_numpy(dtype=np.float64),
+            "PortY_m": port_y,
+            "StbdY_m": stbd_y,
+            "PortReachM": np.maximum(0.0, -port_y),
+            "StbdReachM": np.maximum(0.0, stbd_y),
+            "SwathWidthM": np.maximum(0.0, stbd_y - port_y),
+            "MeanDepthM": grouped["MeanDepthM"].mean().to_numpy(dtype=np.float64),
+            "ValidSoundings": valid_snd,
+        }
+    )
+    return merged.reset_index(drop=True)
+
+
+def build_combined_coverage_series(
+    coverage_series: dict[int, KmallCoverageSeries],
+    *,
+    max_cycle_dt_sec: float = 0.5,
+) -> KmallCoverageSeries | None:
+    """Build a unified system-wide swath envelope across all RX heads on dual/multi-RX systems.
+
+    Follows MB-System's `.fnv` / `mbview_nav` convention of combining multi-head pings into
+    a single outer Port-to-Starboard swath footprint for line-overlap and holiday QC.
+    Returns ``None`` when fewer than two non-empty RX coverage series are present.
+    """
+    valid_frames = [
+        cov.data
+        for _rx_id, cov in sorted(coverage_series.items())
+        if not cov.data.empty
+        and {
+            "EpochSec",
+            "PingCnt",
+            "PortLat",
+            "PortLon",
+            "StbdLat",
+            "StbdLon",
+            "PortY_m",
+            "StbdY_m",
+        }.issubset(cov.data.columns)
+    ]
+    if len(valid_frames) < 2:
+        return None
+
+    combined_raw = pd.concat(valid_frames, ignore_index=True)
+    if "SwathPos" not in combined_raw.columns:
+        combined_raw["SwathPos"] = 0
+    if "MeanDepthM" not in combined_raw.columns:
+        combined_raw["MeanDepthM"] = 0.0
+    if "ValidSoundings" not in combined_raw.columns:
+        combined_raw["ValidSoundings"] = 0
+
+    merged = _consolidate_coverage_cycles(
+        combined_raw,
+        max_cycle_dt_sec=max_cycle_dt_sec,
+        sum_valid_soundings=True,
+    )
+    if merged.empty:
+        return None
+
+    return KmallCoverageSeries(
+        rx_id=-1,
+        label="Combined (All RX)",
+        data=merged,
+    )
+
+
+@dataclass(slots=True)
 class KmallRuntimeInterval:
     """One continuous ping/time interval with a constant set of MBS `#IOP` parameters."""
 
@@ -191,6 +420,7 @@ class KmallExtractionBundle:
     svp_casts: list[KmallSvpCast] = field(default_factory=list)
     position_series: dict[int, KmallSensorSeries] = field(default_factory=dict)
     heading_series: dict[int, KmallSensorSeries] = field(default_factory=dict)
+    coverage_series: dict[int, KmallCoverageSeries] = field(default_factory=dict)
     runtime_summary: KmallRuntimeSummary | None = None
 
 
@@ -245,6 +475,15 @@ def _parse_iip_text(text: str) -> KmallInstallationInfo:
                         usage=usage,
                         is_active=(usage == "ACTIVE"),
                     )
+        elif seg.startswith("TRAI_RX"):
+            match = re.match(r"TRAI_RX(\d+):(.*)", seg)
+            if match:
+                idx = int(match.group(1)) - 1  # TRAI_RX1 -> rxTransducerInd 0
+                kv = _parse_semicolon_kv(match.group(2))
+                serial = kv.get("S", "")
+                info.rx_transducers[idx] = (
+                    f"RX{idx + 1} (S/N {serial})" if serial else f"RX{idx + 1}"
+                )
     return info
 
 
@@ -449,6 +688,262 @@ def _make_kmb_dtype(num_bytes_per_sample: int) -> np.dtype:
     )
 
 
+def _make_mrz_sounding_dtype(num_bytes_per_sounding: int) -> np.dtype:
+    """Build a NumPy structured dtype for EMdgmMRZ_sounding_def with exact stride."""
+    names = [
+        "detection_type",
+        "detection_method",
+        "rejection_info1",
+        "delta_lat",
+        "delta_lon",
+        "z",
+        "y",
+    ]
+    formats = ["u1", "u1", "u1", "<f4", "<f4", "<f4", "<f4"]
+    offsets = [3, 4, 5, 88, 92, 96, 100]
+    if num_bytes_per_sounding >= 113:
+        names.append("rt_clean_info")
+        formats.append("i1")
+        offsets.append(112)
+    return np.dtype(
+        {
+            "names": names,
+            "formats": formats,
+            "offsets": offsets,
+            "itemsize": num_bytes_per_sounding,
+        }
+    )
+
+
+def _select_outer_swath_indices(y_v: np.ndarray) -> tuple[int, int]:
+    """Return `(port_idx, stbd_idx)` into `y_v`, trimming isolated outer stray beams.
+
+    For swaths with at least 10 valid soundings, steps inward past isolated outer
+    beams separated by an anomalous across-track gap (`> max(15 m, 8 * median_spacing)`)
+    from the coherent swath body.
+    """
+    n = int(y_v.size)
+    if n < 10:
+        return int(np.argmin(y_v)), int(np.argmax(y_v))
+
+    order = np.argsort(y_v)
+    y_sorted = y_v[order]
+    spacing = np.diff(y_sorted)
+    med_spacing = max(0.25, float(np.median(spacing)))
+    max_outer_gap = max(15.0, 8.0 * med_spacing)
+    outer_check = min(8, n // 10)
+
+    left = 0
+    if outer_check > 0:
+        port_gaps = np.nonzero(spacing[:outer_check] > max_outer_gap)[0]
+        if port_gaps.size > 0:
+            left = int(port_gaps[-1]) + 1
+
+    right = n - 1
+    if outer_check > 0:
+        tail_start = len(spacing) - outer_check
+        stbd_gaps = np.nonzero(spacing[tail_start:] > max_outer_gap)[0]
+        if stbd_gaps.size > 0:
+            right = int(tail_start + stbd_gaps[0])
+
+    if left >= right:
+        left = 0
+        right = n - 1
+
+    return int(order[left]), int(order[right])
+
+
+def _parse_mrz_coverage_payload(
+    payload: bytes,
+    epoch_sec: float,
+    mrz_dtype_cache: dict[int, np.dtype],
+) -> (
+    tuple[
+        int,
+        tuple[
+            float,
+            int,
+            int,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            float,
+            int,
+        ],
+    ]
+    | None
+):
+    """Decode outer Port/Starboard achieved coverage from a reassembled `#MRZ` payload.
+
+    Uses only valid normal bottom detections (`detectionType == 0` and
+    `detectionMethod > 0`), excluding extra (`1`) and rejected (`2`) soundings.
+    """
+    if len(payload) < _MRZ_CMN_STRUCT.size:
+        return None
+
+    (
+        num_cmn,
+        ping_cnt,
+        _rx_fans,
+        _rx_fan_idx,
+        _swaths,
+        swath_pos,
+        _tx_ind,
+        rx_ind,
+        _num_rx,
+        _algo,
+    ) = _MRZ_CMN_STRUCT.unpack_from(payload, 0)
+
+    pinfo_off = max(int(num_cmn), _MRZ_CMN_STRUCT.size)
+    if pinfo_off + _MRZ_PINFO_MIN_SIZE > len(payload):
+        return None
+
+    num_info = int(struct.unpack_from("<H", payload, pinfo_off)[0])
+    if num_info < _MRZ_PINFO_MIN_SIZE or pinfo_off + num_info > len(payload):
+        return None
+
+    num_tx_sectors, num_bytes_per_tx_sector = struct.unpack_from(
+        "<HH", payload, pinfo_off + _MRZ_PINFO_TX_SECTORS_OFFSET
+    )
+    z_waterline = float(
+        struct.unpack_from("<f", payload, pinfo_off + _MRZ_PINFO_WATERLEVEL_OFFSET)[0]
+    )
+    if not np.isfinite(z_waterline) or abs(z_waterline) > 500.0:
+        z_waterline = 0.0
+
+    ping_lat, ping_lon = struct.unpack_from(
+        "<dd", payload, pinfo_off + _MRZ_PINFO_LATLON_OFFSET
+    )
+    if (
+        not (np.isfinite(ping_lat) and np.isfinite(ping_lon))
+        or abs(ping_lat) > 90.0
+        or abs(ping_lon) > 180.0
+        or (abs(ping_lat) < _NULL_COORD_EPS and abs(ping_lon) < _NULL_COORD_EPS)
+    ):
+        return None
+
+    rxinfo_off = (
+        pinfo_off + num_info + int(num_tx_sectors) * int(num_bytes_per_tx_sector)
+    )
+    if rxinfo_off + _MRZ_RXINFO_STRUCT.size > len(payload):
+        return None
+
+    (
+        num_rx_info,
+        num_snd_main,
+        _num_snd_valid,
+        num_bps,
+        _wc_sr,
+        _si_sr,
+        _bs_n,
+        _bs_o,
+        _ex_alarm,
+        num_extra_det,
+        num_extra_cls,
+        num_bpc,
+    ) = _MRZ_RXINFO_STRUCT.unpack_from(payload, rxinfo_off)
+
+    if num_bps < _MRZ_SND_MIN_SIZE or num_snd_main <= 0:
+        return None
+
+    snd_off = (
+        rxinfo_off
+        + max(int(num_rx_info), _MRZ_RXINFO_STRUCT.size)
+        + int(num_extra_cls) * int(num_bpc)
+    )
+    if snd_off >= len(payload):
+        return None
+
+    total_snd = int(num_snd_main) + int(num_extra_det)
+    avail_snd = (len(payload) - snd_off) // int(num_bps)
+    n_read = min(total_snd, avail_snd)
+    if n_read < 2:
+        return None
+
+    dt = mrz_dtype_cache.get(int(num_bps))
+    if dt is None:
+        dt = _make_mrz_sounding_dtype(int(num_bps))
+        mrz_dtype_cache[int(num_bps)] = dt
+
+    recs = np.frombuffer(payload, dtype=dt, count=n_read, offset=snd_off)
+    y = recs["y"].astype(np.float64)
+    z = recs["z"].astype(np.float64)
+    dlat = recs["delta_lat"].astype(np.float64)
+    dlon = recs["delta_lon"].astype(np.float64)
+
+    valid = (
+        (recs["detection_type"] == 0)
+        & (recs["detection_method"] > 0)
+        & (recs["rejection_info1"] == 0)
+        & np.isfinite(y)
+        & np.isfinite(z)
+        & np.isfinite(dlat)
+        & np.isfinite(dlon)
+        & (np.abs(y) < _MRZ_MAX_ACROSS_M)
+        & (np.abs(z) < _MRZ_MAX_DEPTH_M)
+        & (np.abs(dlat) < _MRZ_MAX_DELTA_DEG)
+        & (np.abs(dlon) < _MRZ_MAX_DELTA_DEG)
+    )
+    if recs.dtype.names is not None and "rt_clean_info" in recs.dtype.names:
+        valid &= recs["rt_clean_info"] == 0
+
+    min_beams = max(2, int(num_snd_main * 0.05))
+    valid_count = int(np.count_nonzero(valid))
+    if valid_count < min_beams:
+        return None
+
+    y_v = y[valid]
+    z_v = z[valid]
+    dlat_v = dlat[valid]
+    dlon_v = dlon[valid]
+
+    port_idx, stbd_idx = _select_outer_swath_indices(y_v)
+    port_lat = float(ping_lat + dlat_v[port_idx])
+    port_lon = float(ping_lon + dlon_v[port_idx])
+    stbd_lat = float(ping_lat + dlat_v[stbd_idx])
+    stbd_lon = float(ping_lon + dlon_v[stbd_idx])
+    if (
+        abs(port_lat) > 90.0
+        or abs(stbd_lat) > 90.0
+        or abs(port_lon) > 180.0
+        or abs(stbd_lon) > 180.0
+    ):
+        return None
+
+    port_y = float(y_v[port_idx])
+    stbd_y = float(y_v[stbd_idx])
+    port_reach = max(0.0, -port_y)
+    stbd_reach = max(0.0, stbd_y)
+    swath_width = max(0.0, stbd_y - port_y)
+    mean_depth = float(np.mean(z_v - z_waterline))
+
+    return (
+        int(rx_ind),
+        (
+            epoch_sec,
+            int(ping_cnt),
+            int(swath_pos),
+            port_lat,
+            port_lon,
+            stbd_lat,
+            stbd_lon,
+            port_y,
+            stbd_y,
+            port_reach,
+            stbd_reach,
+            swath_width,
+            mean_depth,
+            valid_count,
+        ),
+    )
+
+
 def _interpolate_to_1hz_grid(
     timestamps_sec: np.ndarray,
     *,
@@ -548,12 +1043,13 @@ def read_kmall_bundle(
     extract_position: bool = True,
     extract_heading: bool = True,
     extract_runtime: bool = False,
+    extract_coverage: bool = False,
     resample_1hz: bool = True,
     log: LogCallback | None = None,
     progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
 ) -> KmallExtractionBundle:
-    """Scan one or more `.kmall` files and extract `#IIP`, `#IOP`, `#SVP`, `#SPO`, and `#SKM`."""
+    """Scan one or more `.kmall` files and extract `#IIP`, `#IOP`, `#SVP`, `#SPO`, `#SKM`, and optional `#MRZ` coverage."""
     if isinstance(input_path, list):
         files = sorted(Path(p) for p in input_path)
     else:
@@ -578,9 +1074,51 @@ def read_kmall_bundle(
     skm_active_flags: dict[int, bool] = {}
     kmb_dtype_cache: dict[int, np.dtype] = {}
 
+    mrz_cov_chunks: dict[
+        int,
+        list[
+            tuple[
+                float,
+                int,
+                int,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                float,
+                int,
+            ]
+        ],
+    ] = {}
+    mrz_dtype_cache: dict[int, np.dtype] = {}
+
     raw_runtime_segments: list[_RawRuntimeSegment] = []
     total_iop_packets = 0
     last_global_ping_key: tuple[str, int] | None = None
+
+    def _record_runtime_ping(
+        fname: str, ping_cnt: int, h_sec_val: int, h_nsec_val: int
+    ) -> None:
+        nonlocal last_global_ping_key
+        dt_utc = datetime.fromtimestamp(
+            float(h_sec_val) + float(h_nsec_val) * 1e-9, tz=UTC
+        ).replace(tzinfo=None)
+        cur_seg = raw_runtime_segments[-1]
+        ping_key = (fname, ping_cnt)
+        if ping_key != last_global_ping_key:
+            last_global_ping_key = ping_key
+            if cur_seg.first_ping is None:
+                cur_seg.first_ping = ping_cnt
+            cur_seg.last_ping = ping_cnt
+            cur_seg.ping_count += 1
+        cur_seg.end_utc = max(cur_seg.end_utc, dt_utc)
+        if fname not in cur_seg.source_files:
+            cur_seg.source_files.append(fname)
 
     total_files = len(files)
     for file_idx, kmall_path in enumerate(files, start=1):
@@ -591,6 +1129,9 @@ def read_kmall_bundle(
             "info",
             f"[{file_idx}/{total_files}] Scanning {kmall_path.name} ({file_size / 1e6:.1f} MB)",
         )
+        mrz_inflight: dict[
+            tuple[int, int, int, int], tuple[float, dict[int, bytes]]
+        ] = {}
 
         with kmall_path.open("rb") as fh:
             pos = 0
@@ -656,24 +1197,73 @@ def read_kmall_bundle(
                                     )
                                 )
 
-                elif dgm_type == b"#MRZ" and extract_runtime and raw_runtime_segments:
-                    peek = fh.read(8)
-                    if len(peek) == 8:
-                        ping_cnt = int(struct.unpack_from("<H", peek, 6)[0])
-                        dt_utc = datetime.fromtimestamp(
-                            float(h_sec) + float(h_nsec) * 1e-9, tz=UTC
-                        ).replace(tzinfo=None)
-                        cur_seg = raw_runtime_segments[-1]
-                        ping_key = (kmall_path.name, ping_cnt)
-                        if ping_key != last_global_ping_key:
-                            last_global_ping_key = ping_key
-                            if cur_seg.first_ping is None:
-                                cur_seg.first_ping = ping_cnt
-                            cur_seg.last_ping = ping_cnt
-                            cur_seg.ping_count += 1
-                        cur_seg.end_utc = max(cur_seg.end_utc, dt_utc)
-                        if kmall_path.name not in cur_seg.source_files:
-                            cur_seg.source_files.append(kmall_path.name)
+                elif dgm_type == b"#MRZ" and (
+                    extract_coverage or (extract_runtime and raw_runtime_segments)
+                ):
+                    if not extract_coverage:
+                        peek = fh.read(8)
+                        if len(peek) == 8:
+                            ping_cnt = int(struct.unpack_from("<H", peek, 6)[0])
+                            _record_runtime_ping(
+                                kmall_path.name, ping_cnt, h_sec, h_nsec
+                            )
+                    else:
+                        body = fh.read(num_bytes - 20)
+                        if len(body) >= 8:
+                            num_of_dgms, dgm_num = _MRZ_PART_STRUCT.unpack_from(body, 0)
+                            frag = body[4:-4] if len(body) > 8 else b""
+                            if (
+                                extract_runtime
+                                and raw_runtime_segments
+                                and dgm_num == 1
+                                and len(frag) >= 4
+                            ):
+                                ping_cnt = int(struct.unpack_from("<H", frag, 2)[0])
+                                _record_runtime_ping(
+                                    kmall_path.name, ping_cnt, h_sec, h_nsec
+                                )
+
+                            full_payload: bytes | None = None
+                            epoch_mrz = float(h_sec) + float(h_nsec) * 1e-9
+                            if num_of_dgms <= 1:
+                                full_payload = frag
+                            elif 1 <= dgm_num <= num_of_dgms:
+                                pkey = (
+                                    int(h_sec),
+                                    int(h_nsec),
+                                    int(_em_id),
+                                    int(num_of_dgms),
+                                )
+                                entry = mrz_inflight.get(pkey)
+                                if entry is None:
+                                    part_epoch = epoch_mrz
+                                    frags: dict[int, bytes] = {int(dgm_num): frag}
+                                    mrz_inflight[pkey] = (part_epoch, frags)
+                                else:
+                                    part_epoch, frags = entry
+                                    if dgm_num == 1:
+                                        part_epoch = epoch_mrz
+                                        mrz_inflight[pkey] = (part_epoch, frags)
+                                    frags[int(dgm_num)] = frag
+                                if len(frags) == int(num_of_dgms):
+                                    full_payload = b"".join(
+                                        frags[k] for k in range(1, int(num_of_dgms) + 1)
+                                    )
+                                    epoch_mrz = part_epoch
+                                    del mrz_inflight[pkey]
+                                elif len(mrz_inflight) > 32:
+                                    oldest_key = next(iter(mrz_inflight))
+                                    del mrz_inflight[oldest_key]
+
+                            if full_payload:
+                                parsed_cov = _parse_mrz_coverage_payload(
+                                    full_payload,
+                                    epoch_mrz,
+                                    mrz_dtype_cache,
+                                )
+                                if parsed_cov is not None:
+                                    rx_id, cov_row = parsed_cov
+                                    mrz_cov_chunks.setdefault(rx_id, []).append(cov_row)
 
                 elif dgm_type == b"#SVP" and extract_svp:
                     body = fh.read(num_bytes - 20)
@@ -925,6 +1515,71 @@ def read_kmall_bundle(
             data=df_hdg,
         )
 
+    # Assemble MBES Swath Coverage Series per RX transducer (#MRZ)
+    coverage_series: dict[int, KmallCoverageSeries] = {}
+    num_rx_found = len(mrz_cov_chunks)
+    for rx_id in sorted(mrz_cov_chunks.keys()):
+        cov_rows = mrz_cov_chunks[rx_id]
+        df_cov = pd.DataFrame(
+            cov_rows,
+            columns=[
+                "EpochSec",
+                "PingCnt",
+                "SwathPos",
+                "PortLat",
+                "PortLon",
+                "StbdLat",
+                "StbdLon",
+                "PortY_m",
+                "StbdY_m",
+                "PortReachM",
+                "StbdReachM",
+                "SwathWidthM",
+                "MeanDepthM",
+                "ValidSoundings",
+            ],
+        )
+        df_cov.insert(0, "Datetime", pd.to_datetime(df_cov["EpochSec"], unit="s"))
+        df_cov = (
+            df_cov.sort_values(["EpochSec", "PingCnt", "SwathPos"], kind="mergesort")
+            .drop_duplicates(subset=["EpochSec", "PingCnt", "SwathPos"])
+            .reset_index(drop=True)
+        )
+        # Consolidate dual-swath sub-pings (SwathPos 0/1) within each ping cycle
+        if not df_cov.empty and df_cov["SwathPos"].nunique() > 1:
+            df_cov = _consolidate_coverage_cycles(
+                df_cov,
+                max_cycle_dt_sec=1.0,
+                sum_valid_soundings=False,
+            )
+
+        rx_label = f"RX{rx_id + 1}"
+        if num_rx_found >= 2 and not df_cov.empty:
+            mean_center_y = float(
+                ((df_cov["PortY_m"] + df_cov["StbdY_m"]) * 0.5).mean()
+            )
+            if mean_center_y < -1.0:
+                rx_label = f"RX{rx_id + 1} (Port)"
+            elif mean_center_y > 1.0:
+                rx_label = f"RX{rx_id + 1} (Starboard)"
+        rx_meta = installation.rx_transducers.get(rx_id, "")
+        sn_match = re.search(r"S/N\s+([^\)\s]+)", rx_meta)
+        serial_number = sn_match.group(1) if sn_match else ""
+        coverage_series[rx_id] = KmallCoverageSeries(
+            rx_id=rx_id,
+            label=rx_label,
+            data=df_cov,
+            serial_number=serial_number,
+        )
+        if not df_cov.empty:
+            emit_log(
+                log,
+                "info",
+                f"KMALL #MRZ coverage [{rx_label}]: {len(df_cov):,} swaths, "
+                f"mean width {float(df_cov['SwathWidthM'].mean()):.1f} m, "
+                f"mean depth {float(df_cov['MeanDepthM'].mean()):.1f} m.",
+            )
+
     runtime_summary = (
         _build_runtime_summary(
             raw_runtime_segments, total_iop_packets=total_iop_packets
@@ -942,6 +1597,7 @@ def read_kmall_bundle(
         svp_casts=svp_casts,
         position_series=position_series,
         heading_series=heading_series,
+        coverage_series=coverage_series,
         runtime_summary=runtime_summary,
     )
 
@@ -990,6 +1646,8 @@ def select_kmall_sensor(
         return series_map[0]
     elif "system 2" in sel and 1 in series_map:
         return series_map[1]
+    elif "system 3" in sel and 2 in series_map:
+        return series_map[2]
 
     raise ValueError(
         f"KMALL {kind} sensor '{selector}' not found. Available: {available_desc}"

@@ -43,7 +43,7 @@ from fgmg_survey_toolkit.core.tools.weather_plots import (
 
 app = typer.Typer(
     name="fgmg-survey",
-    help="FGMG Survey Toolkit CLI — hydrographic QC, KMALL extraction & reporting (single files, batch folders, TOML projects).",
+    help="FGMG Survey Toolkit CLI — hydrographic QC, Kongsberg MBES (.kmall / .all) extraction & reporting (single files, batch folders, TOML projects).",
     no_args_is_help=True,
 )
 project_app = typer.Typer(
@@ -538,14 +538,14 @@ def dgnss_verify_cmd(
         str | None,
         typer.Option(
             "--kmall-sensor",
-            help="KMALL position sensor when input is .kmall (e.g. 'Primary (Active)', 'Secondary (Passive)', '0', '1').",
+            help="Kongsberg (.kmall / .all) position sensor (e.g. 'Primary (Active)', 'Secondary (Passive)', '0', '1', '2').",
         ),
     ] = None,
     kmall_1hz: Annotated[
         bool | None,
         typer.Option(
             "--kmall-1hz/--kmall-native-rate",
-            help="Resample KMALL #SPO timestamps to whole-second 1 Hz (default True).",
+            help="Resample Kongsberg (.kmall / .all) position timestamps to whole-second 1 Hz (default True).",
         ),
     ] = None,
     png: Annotated[
@@ -772,14 +772,14 @@ def heading_verify_cmd(
         str | None,
         typer.Option(
             "--kmall-sensor",
-            help="KMALL heading sensor when observed input is .kmall (e.g. 'Primary (Active)', 'Secondary (Passive)', '0', '1').",
+            help="Kongsberg (.kmall / .all) heading sensor (e.g. 'Primary (Active)', 'Secondary (Passive)', '0', '1').",
         ),
     ] = None,
     kmall_1hz: Annotated[
         bool | None,
         typer.Option(
             "--kmall-1hz/--kmall-native-rate",
-            help="Resample KMALL #SKM heading to whole-second 1 Hz (default True).",
+            help="Resample Kongsberg (.kmall / .all) heading to whole-second 1 Hz (default True).",
         ),
     ] = None,
     png: Annotated[
@@ -1242,6 +1242,7 @@ def weather_plots_cmd(
         typer.echo(f"  PNGs ({len(result.png_files)}): {result.png_files[0]}")
 
 
+@app.command("mbes-extract")
 @app.command("kmall-extract")
 def kmall_extract_cmd(
     input_path: Annotated[
@@ -1249,7 +1250,7 @@ def kmall_extract_cmd(
         typer.Argument(
             exists=True,
             resolve_path=True,
-            help="Single Kongsberg .kmall file or folder containing .kmall files.",
+            help="Single Kongsberg .kmall / .all file or folder containing .kmall / .all files.",
         ),
     ],
     out: Annotated[
@@ -1257,7 +1258,7 @@ def kmall_extract_cmd(
         typer.Option(
             "--out",
             "-o",
-            help="Output folder (defaults to <input>/kmall_extracted).",
+            help="Output folder (defaults to <input>/mbes_extracted).",
         ),
     ] = None,
     svp: Annotated[
@@ -1289,9 +1290,16 @@ def kmall_extract_cmd(
         bool,
         typer.Option(
             "--runtime/--no-runtime",
-            help="Extract MBS Runtime Parameters (#IOP) grouped by ping/time intervals to HTML and Markdown.",
+            help="Extract MBS Runtime Parameters (#IOP / .all R) grouped by ping/time intervals to HTML and Markdown.",
         ),
     ] = True,
+    coverage: Annotated[
+        bool,
+        typer.Option(
+            "--coverage/--no-coverage",
+            help="Extract achieved MBES swath coverage limits (#MRZ / .all XYZ88 & Depth D) for the Track Map and summary.",
+        ),
+    ] = False,
     resample_1hz: Annotated[
         bool,
         typer.Option(
@@ -1328,9 +1336,9 @@ def kmall_extract_cmd(
         ),
     ] = True,
 ) -> None:
-    """Extract SVP, Position, Heading, and Motion (Roll/Pitch/Heave) from Kongsberg .kmall file(s)."""
+    """Extract SVP, Position, Heading, Motion, Runtime Parameters & Coverage from Kongsberg .kmall / .all file(s)."""
     base_dir = input_path.parent if input_path.is_file() else input_path
-    output_folder = (out or (base_dir / "kmall_extracted")).resolve()
+    output_folder = (out or (base_dir / "mbes_extracted")).resolve()
 
     config = KmallExtractorConfig(
         input_path=input_path,
@@ -1340,6 +1348,7 @@ def kmall_extract_cmd(
         extract_heading=heading,
         extract_motion=motion,
         extract_runtime=runtime,
+        extract_coverage=coverage,
         resample_1hz=resample_1hz,
         export_full_metadata=full_metadata,
         save_map=save_map,
@@ -1360,6 +1369,12 @@ def kmall_extract_cmd(
     typer.echo(f"  Position files: {len(result.position_files)}")
     typer.echo(f"  Heading files:  {len(result.heading_files)}")
     typer.echo(f"  Motion files:   {len(result.motion_files)}")
+    if result.coverage_stats:
+        cov_desc = ", ".join(
+            f"{st.label}: {st.mean_width_m:.1f} m mean width ({st.swath_count:,} swaths)"
+            for st in result.coverage_stats
+        )
+        typer.echo(f"  MBES Coverage:  {cov_desc}")
     if result.map_html_file:
         typer.echo(f"  Map HTML:       {result.map_html_file}")
     if result.motion_html_file:

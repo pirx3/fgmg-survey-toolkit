@@ -353,7 +353,7 @@ def read_gnss_position_file(
     kmall_resample_1hz: bool = True,
     log: LogCallback | None = None,
 ) -> pd.DataFrame:
-    """Auto-detect and read a GNSS position file (.pos, .kmall, IE, POS MV, or Qinsy TXT)."""
+    """Auto-detect and read a GNSS position file (.pos, .kmall, .all, IE, POS MV, or Qinsy TXT)."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"GNSS input file not found: {file_path}")
@@ -362,10 +362,10 @@ def read_gnss_position_file(
     if suffix == ".pos":
         return read_nrcan_pos(file_path, role=role, include_geo=include_geo, log=log)
 
-    if suffix == ".kmall":
-        from fgmg_survey_toolkit.core.readers.kmall import read_kmall_position_df
+    if suffix in {".kmall", ".all"}:
+        from fgmg_survey_toolkit.core.readers.mbes import read_mbes_position_df
 
-        return read_kmall_position_df(
+        return read_mbes_position_df(
             file_path,
             role=role,
             sensor=kmall_sensor,
@@ -397,7 +397,7 @@ def read_gnss_position_file(
         return read_qinsy_gnss_txt(file_path, role=role, log=log)
 
     raise ValueError(
-        f"Unsupported GNSS file format '{file_path.suffix}'. Expected .pos, .kmall, .txt, or .csv."
+        f"Unsupported GNSS file format '{file_path.suffix}'. Expected .pos, .kmall, .all, .txt, or .csv."
     )
 
 
@@ -409,22 +409,26 @@ def read_heading_file(
     kmall_resample_1hz: bool = True,
     log: LogCallback | None = None,
 ) -> pd.DataFrame:
-    """Read an observed heading file (Qinsy CSV, POS MV tab-TXT, or Kongsberg `.kmall`)."""
+    """Read an observed heading file (Qinsy CSV, POS MV tab-TXT, or Kongsberg `.kmall`/`.all`)."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Heading input file not found: {file_path}")
 
-    if file_path.suffix.lower() == ".kmall":
-        from fgmg_survey_toolkit.core.readers.kmall import read_kmall_heading_df
+    if file_path.suffix.lower() in {".kmall", ".all"}:
+        from fgmg_survey_toolkit.core.readers.mbes import read_mbes_heading_df
 
-        out = read_kmall_heading_df(
+        out = read_mbes_heading_df(
             file_path,
             role=role,
             sensor=kmall_sensor,
             resample_1hz=kmall_resample_1hz,
             log=log,
         )
-        source_kind = "KMALL Heading"
+        source_kind = (
+            "Kongsberg ALL Heading"
+            if file_path.suffix.lower() == ".all"
+            else "KMALL Heading"
+        )
     else:
         with file_path.open("r", encoding="utf-8", errors="replace") as fh:
             first_line = fh.readline().strip()

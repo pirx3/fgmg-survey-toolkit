@@ -12,10 +12,15 @@ It migrates the standalone Fugro QGIS Processing scripts from `../QGIS-Processin
 - **Real test datasets:** `../QGIS-Processing-Scripts/test-data/` and `../Dataplotter/test-data/`
 - **Migration roadmap:** `docs/MIGRATION_PLAN.md`
 
-### Related Projects
+### Related Projects & References
 
+- [Kongsberg Discovery KMALL Format Specification](https://www.kongsbergdiscovery.online/sis/kmall/html/index.html) *(official Kongsberg SIS `.kmall` binary datagram & struct documentation)*
+- Kongsberg EM Datagram Formats Manual (`docs/160692_em_datagram_formats.pdf`, Rev. W) *(official Kongsberg legacy `.all` binary specification)*
 - [Sound Speed Manager](https://github.com/hydroffice/hyo2_soundspeed)
 - [Kongsberg KMALL File Reader](https://github.com/valschmidt/kmall)
+- [pyall](https://github.com/reachsubseaau/pyall) *(reference for Kongsberg legacy `.all` binary datagram parsing)*
+- [NOAA Kluster / HSTB-drivers](https://github.com/noaa-ocs-hydrography/kluster) *(reference for Kongsberg `.all` `par3` and `.kmall` parsing)*
+- [MB-System](https://github.com/dwcaress/MB-System) *(reference for MBES `.kmall` & `.all` parsing in `src/mbio/mbsys_kmbes.c`, `mbr_kemkmall.c`, `mbsys_simrad3.c`, `mbr_em710raw.c`, dual-swath sub-ping consolidation, beam flagging, `.fnv` swath bounds, and `src/mbview/` visualization)*
 
 ---
 
@@ -137,6 +142,17 @@ uv run fgmg-survey --help
 3. `uv run mypy src/` reports zero issues.
 4. `QT_QPA_PLATFORM=offscreen uv run pytest` passes completely.
 5. Update `README.md` or `docs/MIGRATION_PLAN.md` when adding tools or changing public CLI/GUI behavior.
+
+---
+
+## Refactoring Rules
+
+- Preserve behavior: same inputs, same outputs. The tests define what "same" means.
+- Leave `tests/` untouched. The tests are the reference for every change. The one exception: when you move a function or class to another module, move its tests to the matching test file and change only the module they call.
+- Report anything outside the current refactoring instead of fixing it.
+- Apply one refactoring per turn. Then run the tests, Ruff, and mypy, and fix your change until the tests pass and the checks report nothing new. Stop when they do, so I can review the diff.
+- If you can't make the checks pass without editing tests or changing behavior, stop and explain why.
+- Use only the installed packages. Ask before adding any import, even from the standard library.
 
 ---
 

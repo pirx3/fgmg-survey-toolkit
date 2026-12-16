@@ -320,8 +320,10 @@ def build_cli_command(
         )
 
     elif tool_id == "kmall_extractor":
-        parts.append("kmall-extract")
-        parts.append(_quote(str(values.get("input_path") or "<KMALL_FILE_OR_FOLDER>")))
+        parts.append("mbes-extract")
+        parts.append(
+            _quote(str(values.get("input_path") or "<KMALL_OR_ALL_FILE_OR_FOLDER>"))
+        )
         _add_opt(parts, "--out", values.get("output_folder"))
         _add_bool(parts, "--svp", "--no-svp", values.get("extract_svp"), default=True)
         _add_bool(
@@ -351,6 +353,13 @@ def build_cli_command(
             "--no-runtime",
             values.get("extract_runtime", True),
             default=True,
+        )
+        _add_bool(
+            parts,
+            "--coverage",
+            "--no-coverage",
+            values.get("extract_coverage", False),
+            default=False,
         )
         _add_bool(
             parts, "--1hz", "--native-rate", values.get("resample_1hz"), default=True
