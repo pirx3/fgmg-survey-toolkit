@@ -13,7 +13,12 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from fgmg_survey_toolkit.core.mapping import write_kmall_track_map_html
-from fgmg_survey_toolkit.core.models import LogCallback, ProgressCallback, emit_log
+from fgmg_survey_toolkit.core.models import (
+    LogCallback,
+    ProgressCallback,
+    check_cancelled,
+    emit_log,
+)
 from fgmg_survey_toolkit.core.readers.kmall import (
     KmallCoverageStats,
     KmallExtractionBundle,
@@ -593,9 +598,11 @@ def _export_visual_and_runtime_reports(
     result: KmallExtractorResult,
     summary_lines: list[str],
     log: LogCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> None:
     # 4. Interactive Vessel Navigation Track (& MBES Coverage) Map HTML
     if config.save_map:
+        check_cancelled(cancel_event)
         has_track_data = bool(bundle.position_series)
         has_cov_data = config.extract_coverage and bool(bundle.coverage_series)
         if not (has_track_data or has_cov_data):
@@ -626,6 +633,7 @@ def _export_visual_and_runtime_reports(
 
     # 5. Interactive Motion Time-Series HTML (Roll, Pitch, Heave)
     if config.save_motion_html:
+        check_cancelled(cancel_event)
         has_motion_rows = any(not s.data.empty for s in bundle.heading_series.values())
         if not has_motion_rows:
             emit_log(
@@ -654,6 +662,7 @@ def _export_visual_and_runtime_reports(
 
     # 6. MBS Runtime Parameters (#IOP) -> HTML + Markdown reports
     if config.extract_runtime:
+        check_cancelled(cancel_event)
         if bundle.runtime_summary is None or not bundle.runtime_summary.intervals:
             emit_log(
                 log,
@@ -711,6 +720,7 @@ def run_kmall_extractor(
             "MBES Coverage, Track Map HTML, or Motion Plot HTML)."
         )
 
+    check_cancelled(cancel_event)
     out_dir = Path(config.output_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -730,6 +740,7 @@ def run_kmall_extractor(
         progress=(lambda p: progress(int(p * 0.8))) if progress else None,
         cancel_event=cancel_event,
     )
+    check_cancelled(cancel_event)
 
     source_name = Path(config.input_path).name
     base_prefix = (
@@ -754,6 +765,7 @@ def run_kmall_extractor(
     ]
 
     if config.extract_svp:
+        check_cancelled(cancel_event)
         _export_svp_casts(
             bundle,
             config,
@@ -765,6 +777,7 @@ def run_kmall_extractor(
         )
 
     if config.extract_position:
+        check_cancelled(cancel_event)
         _export_position_series(
             bundle,
             config,
@@ -778,6 +791,7 @@ def run_kmall_extractor(
         )
 
     if config.extract_heading or config.extract_motion:
+        check_cancelled(cancel_event)
         _export_heading_and_motion(
             bundle,
             config,
@@ -791,6 +805,7 @@ def run_kmall_extractor(
         )
 
     if config.extract_coverage:
+        check_cancelled(cancel_event)
         _summarize_coverage_series(
             bundle,
             config,
@@ -799,6 +814,7 @@ def run_kmall_extractor(
             log=log,
         )
 
+    check_cancelled(cancel_event)
     _export_visual_and_runtime_reports(
         bundle,
         config,
@@ -808,8 +824,10 @@ def run_kmall_extractor(
         result=result,
         summary_lines=summary_lines,
         log=log,
+        cancel_event=cancel_event,
     )
 
+    check_cancelled(cancel_event)
     summary_path = out_dir / f"{base_prefix}_kmall_summary.txt"
     summary_path.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
     result.summary_file = summary_path

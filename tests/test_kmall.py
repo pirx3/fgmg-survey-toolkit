@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from fgmg_survey_toolkit.core.mapping import (
     OPENSEAMAP_TILE_URL,
     make_kmall_track_map_html,
 )
-from fgmg_survey_toolkit.core.models import SvpReportConfig
+from fgmg_survey_toolkit.core.models import OperationCancelledError, SvpReportConfig
 from fgmg_survey_toolkit.core.readers.gnss import (
     read_gnss_position_file,
     read_heading_file,
@@ -1465,3 +1466,44 @@ def test_kmall_1hz_resampler_preserves_exact_hit_epochs_after_gap() -> None:
     res_hdg = resample_heading_1hz(hdg_df, max_gap_sec=2.0)
     assert list(res_hdg["EpochSec"]) == [100.0, 110.0, 111.0]
     assert np.allclose(res_hdg["Heading"], [180.0, 181.0, 182.0])
+
+
+def test_kmall_extractor_respects_cancel_event(tmp_path: Path) -> None:
+    """run_kmall_extractor must honor cancel_event before mkdir and before post-read exports."""
+    kmall_file = _write_synthetic_kmall(tmp_path / "cancel_case.kmall")
+
+    # (1) Pre-set cancel_event raises OperationCancelledError without creating output_folder
+    out_preset = tmp_path / "out_preset"
+    preset_event = threading.Event()
+    preset_event.set()
+    with pytest.raises(OperationCancelledError):
+        run_kmall_extractor(
+            KmallExtractorConfig(
+                input_path=kmall_file,
+                output_folder=out_preset,
+                offline_html=False,
+            ),
+            cancel_event=preset_event,
+        )
+    assert not out_preset.exists()
+
+    # (2) Cancelling right as read_mbes_bundle finishes (progress >= 80) aborts before any exports
+    out_post_read = tmp_path / "out_post_read"
+    post_read_event = threading.Event()
+
+    def _on_progress(pct: int) -> None:
+        if pct >= 80:
+            post_read_event.set()
+
+    with pytest.raises(OperationCancelledError):
+        run_kmall_extractor(
+            KmallExtractorConfig(
+                input_path=kmall_file,
+                output_folder=out_post_read,
+                offline_html=False,
+            ),
+            progress=_on_progress,
+            cancel_event=post_read_event,
+        )
+    assert post_read_event.is_set()
+    assert list(out_post_read.iterdir()) == []
