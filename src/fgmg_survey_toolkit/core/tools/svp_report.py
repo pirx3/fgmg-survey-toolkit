@@ -691,7 +691,7 @@ def run_svp_report(
                 emit_log(log, "warning", f"Skipping empty file: {svp_path.name}")
                 result.skipped_files.append(svp_path)
                 if progress:
-                    progress(int((idx / total) * 100))
+                    progress(int((idx / total) * 90))
                 continue
 
             emit_log(log, "info", f"[{idx}/{total}] Processing {svp_path.name}")
@@ -709,7 +709,7 @@ def run_svp_report(
                 emit_log(log, "error", f"Failed to read {svp_path.name}: {exc}")
                 result.skipped_files.append(svp_path)
                 if progress:
-                    progress(int((idx / total) * 100))
+                    progress(int((idx / total) * 90))
                 continue
 
             result.profiles.append(profile)

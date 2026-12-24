@@ -584,3 +584,52 @@ def test_read_s01_preserves_blank_temp_column_and_whitespace_inline_header(
     assert df.loc[1, "Salinity"] == pytest.approx(38.2000)
     assert df.loc[2, "Temp"] == pytest.approx(16.200)
     assert df.loc[2, "Salinity"] == pytest.approx(38.1500)
+
+
+def test_run_svp_report_progress_caps_skipped_files_at_90_percent(
+    tmp_path: Path,
+) -> None:
+    """Skipped empty/unreadable SVP files must scale to 90% like valid casts, hitting 100% only at completion."""
+    in_dir = tmp_path / "batch_skip"
+    in_dir.mkdir()
+    (in_dir / "01_valid.unb").write_text(SAMPLE_UNB, encoding="utf-8")
+    (in_dir / "02_corrupt.unb").write_text("not a valid svp file\n", encoding="utf-8")
+    (in_dir / "03_empty.unb").write_text("", encoding="utf-8")
+
+    ticks: list[int] = []
+    res = run_svp_report(
+        SvpReportConfig(
+            input_path=in_dir,
+            output_folder=tmp_path / "out_skip",
+            save_html=False,
+            save_map=False,
+        ),
+        progress=ticks.append,
+    )
+    assert res.processed_count == 1
+    assert ticks == [30, 60, 90, 100]
+
+
+def test_run_svp_report_progress_monotonic_when_failed_precedes_valid(
+    tmp_path: Path,
+) -> None:
+    """Progress must remain monotonically non-decreasing when a failed file precedes a valid one."""
+    in_dir = tmp_path / "batch_monotonic"
+    in_dir.mkdir()
+    for i in range(1, 20):
+        (in_dir / f"{i:02d}_empty.unb").write_text("", encoding="utf-8")
+    (in_dir / "20_valid.unb").write_text(SAMPLE_UNB, encoding="utf-8")
+
+    ticks: list[int] = []
+    res = run_svp_report(
+        SvpReportConfig(
+            input_path=in_dir,
+            output_folder=tmp_path / "out_monotonic",
+            save_html=False,
+            save_map=False,
+        ),
+        progress=ticks.append,
+    )
+    assert res.processed_count == 1
+    assert ticks == sorted(ticks)
+    assert ticks[-3:] == [85, 90, 100]
