@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 from typer.testing import CliRunner
 
 from fgmg_survey_toolkit.cli import app as cli_app
+from fgmg_survey_toolkit.core.models import OperationCancelledError
 from fgmg_survey_toolkit.core.project import ProjectConfig
 from fgmg_survey_toolkit.core.readers.weather import (
     COMPASS_16_DEGREES,
@@ -379,3 +381,60 @@ def test_make_weather_plotly_figure_respects_config_date_format(
     assert "2025-07-01" in title_text
     assert "2025-07-03" in title_text
     assert "01 Jul 2025" not in title_text
+
+
+def test_run_weather_plots_checks_cancel_event_after_excel_load_and_before_exports(
+    tmp_path: Path,
+) -> None:
+    xlsx = _build_bol_xlsx(tmp_path / "bol_cancel.xlsx")
+    out_dir = tmp_path / "out_cancel_20"
+    cancel_event = threading.Event()
+    seen_progress: list[int] = []
+
+    def _on_progress_20(pct: int) -> None:
+        seen_progress.append(pct)
+        if pct >= 20:
+            cancel_event.set()
+
+    with pytest.raises(OperationCancelledError):
+        run_weather_plots(
+            WeatherPlotsConfig(
+                excel_path=xlsx,
+                output_folder=out_dir,
+                save_pdf=True,
+                save_png=True,
+                save_csv=True,
+                save_html=True,
+                offline_html=False,
+            ),
+            progress=_on_progress_20,
+            cancel_event=cancel_event,
+        )
+
+    assert seen_progress == [20]
+    assert list(out_dir.iterdir()) == []
+
+    # Also verify cancellation right before CSV/HTML export (progress 85)
+    out_dir_85 = tmp_path / "out_cancel_85"
+    cancel_85 = threading.Event()
+
+    def _on_progress_85(pct: int) -> None:
+        if pct >= 85:
+            cancel_85.set()
+
+    with pytest.raises(OperationCancelledError):
+        run_weather_plots(
+            WeatherPlotsConfig(
+                excel_path=xlsx,
+                output_folder=out_dir_85,
+                save_pdf=False,
+                save_png=False,
+                save_csv=True,
+                save_html=True,
+                offline_html=False,
+            ),
+            progress=_on_progress_85,
+            cancel_event=cancel_85,
+        )
+
+    assert list(out_dir_85.iterdir()) == []

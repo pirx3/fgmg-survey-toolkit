@@ -653,92 +653,109 @@ def _build_weather_matplotlib_figures(
     date_span: str,
     config: WeatherPlotsConfig,
     log: LogCallback | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> list[tuple[str, Figure]]:
     figures: list[tuple[str, Figure]] = []
-    if not df_dir.empty and df_dir["speed"].notna().any():
-        avg_by_dir = df_dir.groupby("direction")["speed"].mean().dropna()
-        max_by_dir = df_dir.groupby("direction")["speed"].max().dropna()
-        dur_by_dir = df_dir.groupby("direction")["date"].count() / records_per_day
+    try:
+        if not df_dir.empty and df_dir["speed"].notna().any():
+            avg_by_dir = df_dir.groupby("direction")["speed"].mean().dropna()
+            max_by_dir = df_dir.groupby("direction")["speed"].max().dropna()
+            dur_by_dir = df_dir.groupby("direction")["date"].count() / records_per_day
 
-        figures.append(
-            (
-                "AverageWindSpeed",
-                _make_polar_bar_figure(
-                    avg_by_dir.index.to_numpy(dtype=float),
-                    avg_by_dir.to_numpy(dtype=float),
-                    title=f"Average Wind Speed ({config.units})",
-                    subtitle=date_span,
-                    color=config.rose_color,
-                ),
+            check_cancelled(cancel_event)
+            figures.append(
+                (
+                    "AverageWindSpeed",
+                    _make_polar_bar_figure(
+                        avg_by_dir.index.to_numpy(dtype=float),
+                        avg_by_dir.to_numpy(dtype=float),
+                        title=f"Average Wind Speed ({config.units})",
+                        subtitle=date_span,
+                        color=config.rose_color,
+                    ),
+                )
             )
-        )
-        figures.append(
-            (
-                "MaximumWindSpeed",
-                _make_polar_bar_figure(
-                    max_by_dir.index.to_numpy(dtype=float),
-                    max_by_dir.to_numpy(dtype=float),
-                    title=f"Maximum Wind Speed ({config.units})",
-                    subtitle=date_span,
-                    color=config.rose_color,
-                ),
+            check_cancelled(cancel_event)
+            figures.append(
+                (
+                    "MaximumWindSpeed",
+                    _make_polar_bar_figure(
+                        max_by_dir.index.to_numpy(dtype=float),
+                        max_by_dir.to_numpy(dtype=float),
+                        title=f"Maximum Wind Speed ({config.units})",
+                        subtitle=date_span,
+                        color=config.rose_color,
+                    ),
+                )
             )
-        )
-        figures.append(
-            (
-                "WindDirectionsDurations",
-                _make_polar_bar_figure(
-                    dur_by_dir.index.to_numpy(dtype=float),
-                    dur_by_dir.to_numpy(dtype=float),
-                    title="Wind Directions and Durations (days)",
-                    subtitle=date_span,
-                    color=config.rose_color,
-                ),
+            check_cancelled(cancel_event)
+            figures.append(
+                (
+                    "WindDirectionsDurations",
+                    _make_polar_bar_figure(
+                        dur_by_dir.index.to_numpy(dtype=float),
+                        dur_by_dir.to_numpy(dtype=float),
+                        title="Wind Directions and Durations (days)",
+                        subtitle=date_span,
+                        color=config.rose_color,
+                    ),
+                )
             )
-        )
-        figures.append(
-            (
-                "WindForceShares",
-                _make_wind_force_shares_figure(
-                    wind_force_df,
-                    title="Wind Force Shares at Total Duration (days)",
-                    subtitle=date_span,
-                    palette_name=config.palette,
-                ),
+            check_cancelled(cancel_event)
+            figures.append(
+                (
+                    "WindForceShares",
+                    _make_wind_force_shares_figure(
+                        wind_force_df,
+                        title="Wind Force Shares at Total Duration (days)",
+                        subtitle=date_span,
+                        palette_name=config.palette,
+                    ),
+                )
             )
+        else:
+            emit_log(
+                log,
+                "warning",
+                "No directional wind speed records found for wind roses.",
+            )
+
+        check_cancelled(cancel_event)
+        ss_fig = _make_seastate_figure(
+            df,
+            records_per_day=records_per_day,
+            date_format=config.date_format,
+            bar_color=config.bar_color,
         )
-    else:
-        emit_log(
-            log, "warning", "No directional wind speed records found for wind roses."
-        )
+        if ss_fig is not None:
+            figures.append(("SeaStateDistribution", ss_fig))
+        else:
+            emit_log(
+                log, "warning", "No sea state records found; skipping Sea State plot."
+            )
 
-    ss_fig = _make_seastate_figure(
-        df,
-        records_per_day=records_per_day,
-        date_format=config.date_format,
-        bar_color=config.bar_color,
-    )
-    if ss_fig is not None:
-        figures.append(("SeaStateDistribution", ss_fig))
-    else:
-        emit_log(log, "warning", "No sea state records found; skipping Sea State plot.")
+        check_cancelled(cancel_event)
+        tp_fig = _make_temp_pressure_figure(df, date_format=config.date_format)
+        if tp_fig is not None:
+            figures.append(("AirTemperatureAndPressure", tp_fig))
+        else:
+            emit_log(
+                log, "warning", "No temperature/pressure records found; skipping plot."
+            )
 
-    tp_fig = _make_temp_pressure_figure(df, date_format=config.date_format)
-    if tp_fig is not None:
-        figures.append(("AirTemperatureAndPressure", tp_fig))
-    else:
-        emit_log(
-            log, "warning", "No temperature/pressure records found; skipping plot."
-        )
+        check_cancelled(cancel_event)
+        kn_fig = _make_wind_speed_kn_figure(df, date_format=config.date_format)
+        if kn_fig is not None:
+            figures.append(("WindSpeedKn", kn_fig))
+        else:
+            emit_log(log, "warning", "No wind speed (kn) records found; skipping plot.")
 
-    kn_fig = _make_wind_speed_kn_figure(df, date_format=config.date_format)
-    if kn_fig is not None:
-        figures.append(("WindSpeedKn", kn_fig))
-    else:
-        emit_log(log, "warning", "No wind speed (kn) records found; skipping plot.")
-
-    if not figures:
-        raise ValueError("No valid weather data columns available to plot.")
+        if not figures:
+            raise ValueError("No valid weather data columns available to plot.")
+    except BaseException:
+        for _slug, fig in figures:
+            plt.close(fig)
+        raise
     return figures
 
 
@@ -764,6 +781,7 @@ def _save_weather_matplotlib_outputs(
         pdf_metadata["Subject"] = " | ".join(subject_parts)
 
     try:
+        check_cancelled(cancel_event)
         if config.save_pdf:
             pdf_path = out_dir / f"{timestamp}_{seg_prefix}_Weather_Report.pdf"
             with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
@@ -773,6 +791,7 @@ def _save_weather_matplotlib_outputs(
             emit_log(log, "success", f"Saved combined Weather PDF: {pdf_path}")
 
         if config.save_png:
+            check_cancelled(cancel_event)
             stem_clean = config.excel_path.stem.replace(" ", "_")
             for slug, fig in figures:
                 check_cancelled(cancel_event)
@@ -813,6 +832,7 @@ def run_weather_plots(
     )
     if progress:
         progress(20)
+    check_cancelled(cancel_event)
 
     records_per_day = _HOURS_PER_DAY / config.recording_interval_hours
 
@@ -837,6 +857,7 @@ def run_weather_plots(
     )
     if progress:
         progress(35)
+    check_cancelled(cancel_event)
 
     date_span = _format_date_span(stats.date_min, stats.date_max, config.date_format)
     seg_prefix = (
@@ -854,6 +875,7 @@ def run_weather_plots(
         date_span=date_span,
         config=config,
         log=log,
+        cancel_event=cancel_event,
     )
 
     if progress:
@@ -872,6 +894,7 @@ def run_weather_plots(
     if progress:
         progress(85)
 
+    check_cancelled(cancel_event)
     csv_path: Path | None = None
     if config.save_csv:
         csv_path = out_dir / f"{timestamp}_{seg_prefix}_Wind_Force_Shares.csv"
@@ -880,6 +903,7 @@ def run_weather_plots(
         export_df.to_csv(csv_path, index=True, float_format="%.4f")
         emit_log(log, "success", f"Saved Wind Force Shares CSV: {csv_path}")
 
+    check_cancelled(cancel_event)
     html_path: Path | None = None
     if config.save_html:
         html_path = out_dir / f"{timestamp}_{seg_prefix}_Weather_Report.html"
