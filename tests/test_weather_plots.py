@@ -234,3 +234,66 @@ def test_gui_switches_to_weather_plots(qapp: QApplication, tmp_path: Path) -> No
     assert vals["recording_interval_hours"] == pytest.approx(6.0)
     assert vals["save_png"] is False
     window.close()
+
+
+def test_weather_plots_renders_project_and_client_in_plotly_and_pdf_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    xlsx = _build_bol_xlsx(tmp_path / "bol_meta.xlsx")
+    out_dir = tmp_path / "out_meta"
+
+    captured_mpl_titles: list[str] = []
+    orig_savefig = PdfPages.savefig
+
+    def _capture_savefig(
+        self: PdfPages, figure: object = None, *args: object, **kwargs: object
+    ) -> object:
+        if figure is not None and hasattr(figure, "axes"):
+            for ax in figure.axes:
+                title = ax.get_title()
+                if title:
+                    captured_mpl_titles.append(title)
+            if hasattr(figure, "get_suptitle"):
+                suptitle = figure.get_suptitle()
+                if suptitle:
+                    captured_mpl_titles.append(suptitle)
+        return orig_savefig(self, figure, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(PdfPages, "savefig", _capture_savefig)
+
+    cfg = WeatherPlotsConfig(
+        excel_path=xlsx,
+        output_folder=out_dir,
+        vessel="Arctic",
+        project_name="North Sea Survey",
+        client_name="ACME Energy",
+        save_pdf=True,
+        save_html=True,
+        save_png=False,
+        save_csv=False,
+        offline_html=False,
+    )
+    result = run_weather_plots(cfg)
+
+    assert result.html_file is not None and result.html_file.is_file()
+    html_text = result.html_file.read_text(encoding="utf-8")
+    assert "Project: North Sea Survey" in html_text
+    assert "Client: ACME Energy" in html_text
+
+    df_all = read_bol_weather_excel(xlsx)
+    fig = make_weather_plotly_figure(df_all, result.wind_force_table, result.stats, cfg)
+    title_text = fig.layout.title.text
+    assert "Project: North Sea Survey" in title_text
+    assert "Client: ACME Energy" in title_text
+
+    assert result.pdf_file is not None and result.pdf_file.is_file()
+    pdf_bytes = result.pdf_file.read_bytes()
+    assert b"/Subject (Project: North Sea Survey | Client: ACME Energy)" in pdf_bytes
+
+    # Matplotlib figure titles remain unchanged (no project/client injected)
+    assert captured_mpl_titles
+    assert all("North Sea Survey" not in t for t in captured_mpl_titles)
+    assert all("ACME Energy" not in t for t in captured_mpl_titles)

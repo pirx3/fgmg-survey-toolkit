@@ -544,6 +544,15 @@ def _add_weather_plotly_traces(
         )
 
 
+def _project_client_parts(config: WeatherPlotsConfig) -> list[str]:
+    parts: list[str] = []
+    if config.project_name.strip():
+        parts.append(f"Project: {config.project_name.strip()}")
+    if config.client_name.strip():
+        parts.append(f"Client: {config.client_name.strip()}")
+    return parts
+
+
 def make_weather_plotly_figure(
     df_weather: pd.DataFrame,
     wind_force_df: pd.DataFrame,
@@ -570,12 +579,16 @@ def make_weather_plotly_figure(
 
     _add_weather_plotly_traces(fig, df_weather, wind_force_df, config)
 
-    subtitle = (
-        f"Vessel: {config.vessel} | "
-        f"{_format_date_span(stats.date_min, stats.date_max, '%d %b %Y')} | "
-        f"{stats.total_records} records ({stats.total_days:.1f} days) | "
-        f"Calm: {stats.calm_records} | VAR: {stats.var_records}"
+    subtitle_parts = [f"Vessel: {config.vessel}", *_project_client_parts(config)]
+    subtitle_parts.extend(
+        [
+            _format_date_span(stats.date_min, stats.date_max, "%d %b %Y"),
+            f"{stats.total_records} records ({stats.total_days:.1f} days)",
+            f"Calm: {stats.calm_records}",
+            f"VAR: {stats.var_records}",
+        ]
     )
+    subtitle = " | ".join(subtitle_parts)
     fig.update_polars(
         angularaxis={"direction": "clockwise", "rotation": 90},
         radialaxis={"title": "Days"},
@@ -746,6 +759,9 @@ def _save_weather_matplotlib_outputs(
         title="Weather Report",
         created=datetime.now(),
     )
+    subject_parts = _project_client_parts(config)
+    if subject_parts:
+        pdf_metadata["Subject"] = " | ".join(subject_parts)
 
     try:
         if config.save_pdf:
