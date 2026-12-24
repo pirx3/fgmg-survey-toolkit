@@ -1,0 +1,30 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-format-check
+        name: ruff format --check
+        entry: uv run --no-sync ruff format --check .
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --no-sync ruff check .
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: mypy
+        name: mypy src/
+        entry: uv run --no-sync mypy src/
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: complexipy
+        name: complexipy src/
+        entry: uv run --no-sync complexipy src/
+        language: system
+        types: [python]
+        pass_filenames: false

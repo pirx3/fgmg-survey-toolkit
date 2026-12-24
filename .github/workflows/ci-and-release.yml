@@ -28,6 +28,8 @@ jobs:
         run: uv run ruff check .
       - name: Mypy type check
         run: uv run mypy src/
+      - name: Complexipy cognitive complexity
+        run: uv run complexipy src/
       - name: Pytest (headless Qt)
         env:
           QT_QPA_PLATFORM: offscreen

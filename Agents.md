@@ -39,7 +39,7 @@ It migrates the standalone Fugro QGIS Processing scripts from `../QGIS-Processin
 | **Interactive Plots** | `plotly` | Standalone offline (`include_plotlyjs=True`) or CDN-linked `.html` deliverables opened in the system browser |
 | **Excel I/O** | `openpyxl` *(Phase 5)* | Modern `.xlsx` weather workbook ingestion (no legacy `.xls` / `xlrd`) |
 | **Windows Packaging** | `PyInstaller` (`onedir` → portable `.zip`) | Unzip-and-run offline folder (`FGMG-Survey-Toolkit.exe` + `fgmg-survey.exe`), no admin rights required |
-| **Quality Gates** | `ruff`, `mypy`, `pytest` | Formatting, linting, static typing, and automated regression tests |
+| **Quality Gates** | `ruff`, `mypy`, `complexipy`, `pytest` | Formatting, linting, static typing, cognitive complexity ratchet, and automated regression tests |
 
 ---
 
@@ -125,6 +125,11 @@ uv run ruff check .
 # Static type check
 uv run mypy src/
 
+# Cognitive complexity check (against committed complexipy-snapshot.json ratchet)
+uv run complexipy src/
+# Show only failing functions sorted highest first
+uv run complexipy src/ -f --sort desc
+
 # Run full test suite (headless Qt on Linux/CI)
 QT_QPA_PLATFORM=offscreen uv run pytest
 
@@ -140,8 +145,22 @@ uv run fgmg-survey --help
 1. `uv run ruff format --check .` passes with zero diffs.
 2. `uv run ruff check .` passes with zero errors.
 3. `uv run mypy src/` reports zero issues.
-4. `QT_QPA_PLATFORM=offscreen uv run pytest` passes completely.
-5. Update `README.md` or `docs/MIGRATION_PLAN.md` when adding tools or changing public CLI/GUI behavior.
+4. `uv run complexipy src/` passes against `complexipy-snapshot.json` (zero new or regressed functions above complexity `15`).
+5. `QT_QPA_PLATFORM=offscreen uv run pytest` passes completely.
+6. Update `README.md` or `docs/MIGRATION_PLAN.md` when adding tools or changing public CLI/GUI behavior.
+
+*(Local git pre-commit hooks mirroring gates 1–4 are defined in `.pre-commit-config.yaml` and run offline against the `uv.lock` environment.)*
+
+### Handling Complexipy Results
+
+`complexipy` enforces a cognitive complexity threshold of **15** across `src/` (configured in `[tool.complexipy]` in `pyproject.toml`) using a committed snapshot baseline (`complexipy-snapshot.json`) as a one-way ratchet:
+
+1. **Diagnose failures:** When `uv run complexipy src/` fails, run `uv run complexipy src/ -f --sort desc` (and optionally `uv run complexipy src/ --suggest-refactors`) to locate the exact functions and scores exceeding the threshold or regressing above their snapshot baseline.
+2. **Refactor first (in scope):** Decompose any newly added or modified function that exceeds `15`—extract cohesive private helpers, flatten nesting with guard clauses, or replace repeated `if`/`elif` chains with dispatch tables—before committing.
+3. **No scope creep on untouched legacy code:** Do not silently refactor unrelated baselined functions outside the current task; report them if noticed and leave them for a dedicated refactoring pass.
+4. **Strict suppression policy:** Never add `# complexipy: ignore` blindly to make a check pass. Inline suppression is allowed only when a flatter structure is genuinely clearer (e.g., a flat binary datagram dispatcher), must include a brief inline reason comment, and requires explicit user approval.
+5. **Snapshot ratchet hygiene:** Never re-run `complexipy --snapshot-create` or manually edit `complexipy-snapshot.json` to raise scores or silence failures. When a refactor reduces a baselined function's complexity and `complexipy` automatically tightens `complexipy-snapshot.json`, stage and commit the tightened snapshot alongside the refactor.
+6. **Whole-repo complexity audits:** For read-only technical debt audits (such as `/refactor-plan`), run `uv run complexipy src/ --snapshot-ignore -f --sort desc` to inspect all functions exceeding `15` regardless of the baseline.
 
 ---
 
@@ -150,7 +169,7 @@ uv run fgmg-survey --help
 - Preserve behavior: same inputs, same outputs. The tests define what "same" means.
 - Leave `tests/` untouched. The tests are the reference for every change. The one exception: when you move a function or class to another module, move its tests to the matching test file and change only the module they call.
 - Report anything outside the current refactoring instead of fixing it.
-- Apply one refactoring per turn. Then run the tests, Ruff, and mypy, and fix your change until the tests pass and the checks report nothing new. Stop when they do, so I can review the diff.
+- Apply one refactoring per turn. Then run the tests, Ruff, mypy, and complexipy, and fix your change until the tests pass and the checks report nothing new. Stop when they do, so I can review the diff.
 - If you can't make the checks pass without editing tests or changing behavior, stop and explain why.
 - Use only the installed packages. Ask before adding any import, even from the standard library.
 

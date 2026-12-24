@@ -1,0 +1,194 @@
+[
+  {
+    "path": "src/fgmg_survey_toolkit/core/mapping.py",
+    "file_name": "mapping.py",
+    "functions": [
+      {
+        "name": "_build_popup_rows",
+        "complexity": 18
+      },
+      {
+        "name": "make_svp_map_html",
+        "complexity": 19
+      },
+      {
+        "name": "_build_kmall_coverages_payload",
+        "complexity": 22
+      },
+      {
+        "name": "_build_kmall_tracks_payload",
+        "complexity": 28
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/project.py",
+    "file_name": "project.py",
+    "functions": [
+      {
+        "name": "ProjectConfig::import_setup_txt",
+        "complexity": 31
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/readers/all_reader.py",
+    "file_name": "all_reader.py",
+    "functions": [
+      {
+        "name": "_assemble_all_coverage",
+        "complexity": 16
+      },
+      {
+        "name": "_decode_mode_params",
+        "complexity": 18
+      },
+      {
+        "name": "_assemble_all_positions",
+        "complexity": 19
+      },
+      {
+        "name": "_parse_all_pos",
+        "complexity": 22
+      },
+      {
+        "name": "_assemble_all_headings",
+        "complexity": 39
+      },
+      {
+        "name": "read_all_bundle",
+        "complexity": 82
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/readers/kmall.py",
+    "file_name": "kmall.py",
+    "functions": [
+      {
+        "name": "_collapse_runtime_segments",
+        "complexity": 16
+      },
+      {
+        "name": "_finalize_runtime_summary",
+        "complexity": 27
+      },
+      {
+        "name": "read_kmall_bundle",
+        "complexity": 84
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/readers/svp.py",
+    "file_name": "svp.py",
+    "functions": [
+      {
+        "name": "_parse_s01_rows",
+        "complexity": 23
+      },
+      {
+        "name": "read_unb_file",
+        "complexity": 27
+      },
+      {
+        "name": "_parse_m1_header",
+        "complexity": 31
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/readers/timeseries.py",
+    "file_name": "timeseries.py",
+    "functions": [
+      {
+        "name": "_resolve_data_columns",
+        "complexity": 20
+      },
+      {
+        "name": "_resolve_datetime_series",
+        "complexity": 22
+      },
+      {
+        "name": "_detect_datetime_column",
+        "complexity": 26
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/runtime_report.py",
+    "file_name": "runtime_report.py",
+    "functions": [
+      {
+        "name": "_render_html_timeline_rows",
+        "complexity": 22
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/tools/kmall_extractor.py",
+    "file_name": "kmall_extractor.py",
+    "functions": [
+      {
+        "name": "run_kmall_extractor",
+        "complexity": 16
+      },
+      {
+        "name": "_export_heading_and_motion",
+        "complexity": 20
+      },
+      {
+        "name": "make_kmall_motion_plotly_figure",
+        "complexity": 21
+      },
+      {
+        "name": "_export_visual_and_runtime_reports",
+        "complexity": 27
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/tools/svp_report.py",
+    "file_name": "svp_report.py",
+    "functions": [
+      {
+        "name": "run_svp_report",
+        "complexity": 26
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/core/tools/timeseries_qc.py",
+    "file_name": "timeseries_qc.py",
+    "functions": [
+      {
+        "name": "_build_stacked_qc_figure",
+        "complexity": 20
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/gui/app.py",
+    "file_name": "app.py",
+    "functions": [
+      {
+        "name": "DeclarativeToolForm::_wire_file_column_bindings",
+        "complexity": 18
+      },
+      {
+        "name": "DeclarativeToolForm::apply_project",
+        "complexity": 21
+      }
+    ]
+  },
+  {
+    "path": "src/fgmg_survey_toolkit/gui/cli_builder.py",
+    "file_name": "cli_builder.py",
+    "functions": [
+      {
+        "name": "_build_timeseries_qc_args",
+        "complexity": 19
+      }
+    ]
+  }
+]
