@@ -167,6 +167,13 @@ def _build_svp_comparison_args(
         default=True,
     )
     _add_common_export_flags(parts, values)
+    _add_bool(
+        parts,
+        "--remove-zero-depth",
+        "--keep-zero-depth",
+        values.get("remove_zero_depth"),
+        default=True,
+    )
     max_d = values.get("max_depth")
     if max_d and float(max_d) > 0:
         parts.extend(["--max-depth", str(max_d)])

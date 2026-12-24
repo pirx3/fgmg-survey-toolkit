@@ -277,6 +277,43 @@ def test_cli_builder_omitted_default_true_bools_do_not_emit_negated_flags() -> N
     assert "--cdn-html" not in explicit_tokens
 
 
+def test_cli_builder_svp_comparison_remove_zero_depth_flag() -> None:
+    cmd_keep = build_cli_command(
+        "svp_comparison",
+        {
+            "primary_path": "a.unb",
+            "secondary_path": "b.unb",
+            "remove_zero_depth": False,
+        },
+    )
+    tokens_keep = shlex.split(cmd_keep)
+    assert "--keep-zero-depth" in tokens_keep
+    assert "--remove-zero-depth" not in tokens_keep
+
+    cmd_true = build_cli_command(
+        "svp_comparison",
+        {
+            "primary_path": "a.unb",
+            "secondary_path": "b.unb",
+            "remove_zero_depth": True,
+        },
+    )
+    tokens_true = shlex.split(cmd_true)
+    assert "--keep-zero-depth" not in tokens_true
+    assert "--remove-zero-depth" not in tokens_true
+
+    cmd_absent = build_cli_command(
+        "svp_comparison",
+        {
+            "primary_path": "a.unb",
+            "secondary_path": "b.unb",
+        },
+    )
+    tokens_absent = shlex.split(cmd_absent)
+    assert "--keep-zero-depth" not in tokens_absent
+    assert "--remove-zero-depth" not in tokens_absent
+
+
 def test_path_picker_accepts_path(tmp_path: Path) -> None:
     _qapp()
     sample_file = tmp_path / "cast.unb"
