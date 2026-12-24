@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -30,8 +29,9 @@ from fgmg_survey_toolkit.core.reporting import (
     escape_plotly_hover,
     escape_plotly_html,
     make_timestamp_prefix,
+    slugify,
 )
-from fgmg_survey_toolkit.core.timeseries import FrequencyInfo
+from fgmg_survey_toolkit.core.timeseries import FrequencyInfo, decimate_indices
 
 LayoutMode = Literal["Stacked", "Overlay"]
 
@@ -51,11 +51,11 @@ _COLOR_SIGMA1 = "#2563eb"
 _COLOR_SIGMA2 = "#64748b"
 _MAX_PLOT_POINTS = 250_000
 _MAX_EXCEEDANCE_MARKERS = 10_000
-
-
-def _slug(text: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", text.strip())
-    return cleaned.strip("_") or "data"
+_DEFAULT_GAP_MULTIPLIER = 5.0
+_IN_SPEC_GOOD_PCT = 99.0
+_IN_SPEC_WARN_PCT = 95.0
+_STACKED_HIST_BINS = 40
+_OVERLAY_HIST_BINS = 45
 
 
 @dataclass(slots=True)
@@ -254,7 +254,7 @@ def _prepare_plot_arrays(
     *,
     break_gaps: bool,
     median_dt_s: float,
-    gap_multiplier: float = 5.0,
+    gap_multiplier: float = _DEFAULT_GAP_MULTIPLIER,
     max_points: int = _MAX_PLOT_POINTS,
 ) -> tuple[pd.Series, np.ndarray]:
     """Decimate huge series if needed and optionally insert NaN breaks across large time gaps."""
@@ -263,10 +263,7 @@ def _prepare_plot_arrays(
         return times, values
 
     if n > max_points:
-        stride = max(1, math.ceil(n / max_points))
-        idxs = list(range(0, n, stride))
-        if idxs[-1] != n - 1:
-            idxs.append(n - 1)
+        idxs = decimate_indices(n, max_points)
         t_work = times.iloc[idxs].reset_index(drop=True)
         v_work = values[idxs]
     else:
@@ -300,6 +297,80 @@ def _prepare_plot_arrays(
     return pd.Series(out_t), np.asarray(out_v, dtype=float)
 
 
+def _add_qc_hline(
+    fig: go.Figure,
+    y_val: float,
+    *,
+    line_dash: str,
+    line_color: str,
+    line_width: float,
+    row: int,
+    col: int,
+    annotate: bool,
+    text: str | None = None,
+    position: str = "top right",
+    font_size: int = 9,
+    xshift: int = -4,
+) -> None:
+    kwargs: dict[str, Any] = {
+        "y": y_val,
+        "line_dash": line_dash,
+        "line_color": line_color,
+        "line_width": line_width,
+        "row": row,
+        "col": col,
+    }
+    if annotate and text:
+        kwargs["annotation_text"] = text
+        kwargs["annotation_position"] = position
+        kwargs["annotation_font"] = {"size": font_size, "color": line_color}
+        kwargs["annotation_bgcolor"] = "rgba(255, 255, 255, 0.85)"
+        kwargs["annotation_borderpad"] = 2
+        kwargs["annotation_xshift"] = xshift
+    fig.add_hline(**kwargs)
+
+
+def _add_sigma_band(
+    fig: go.Figure,
+    *,
+    mean: float,
+    sigma_val: float,
+    fillcolor: str,
+    line_dash: str,
+    line_color: str,
+    plus_tag: str,
+    minus_tag: str,
+    row: int,
+    col: int,
+    annotate: bool,
+) -> None:
+    fig.add_hrect(
+        y0=mean - sigma_val,
+        y1=mean + sigma_val,
+        fillcolor=fillcolor,
+        line_width=0,
+        row=row,
+        col=col,
+    )
+    for sign, tag, pos in (
+        (+1.0, plus_tag, "top right"),
+        (-1.0, minus_tag, "bottom right"),
+    ):
+        y_val = mean + sign * sigma_val
+        _add_qc_hline(
+            fig,
+            y_val,
+            line_dash=line_dash,
+            line_color=line_color,
+            line_width=1.0,
+            row=row,
+            col=col,
+            annotate=annotate,
+            text=f"{tag} ({y_val:.3g})",
+            position=pos,
+        )
+
+
 def _add_limit_lines(
     fig: go.Figure,
     stats: ColumnQcStats,
@@ -311,113 +382,112 @@ def _add_limit_lines(
     annotate: bool = True,
 ) -> None:
     """Add Mean, ±1σ, ±2σ, and user-defined Lower/Upper limit lines to a subplot."""
-
-    def _hline(
-        y_val: float,
-        *,
-        line_dash: str,
-        line_color: str,
-        line_width: float,
-        text: str | None = None,
-        position: str = "top right",
-        font_size: int = 9,
-        xshift: int = -4,
-    ) -> None:
-        kwargs: dict[str, Any] = {
-            "y": y_val,
-            "line_dash": line_dash,
-            "line_color": line_color,
-            "line_width": line_width,
-            "row": row,
-            "col": col,
-        }
-        if annotate and text:
-            kwargs["annotation_text"] = text
-            kwargs["annotation_position"] = position
-            kwargs["annotation_font"] = {"size": font_size, "color": line_color}
-            kwargs["annotation_bgcolor"] = "rgba(255, 255, 255, 0.85)"
-            kwargs["annotation_borderpad"] = 2
-            kwargs["annotation_xshift"] = xshift
-        fig.add_hline(**kwargs)
-
     if include_sigma and config.show_2sigma and stats.sd2 > 0:
-        fig.add_hrect(
-            y0=stats.mean - stats.sd2,
-            y1=stats.mean + stats.sd2,
+        _add_sigma_band(
+            fig,
+            mean=stats.mean,
+            sigma_val=stats.sd2,
             fillcolor="rgba(1, 47, 102, 0.06)",
-            line_width=0,
+            line_dash="dash",
+            line_color=_COLOR_SIGMA2,
+            plus_tag="+2σ",
+            minus_tag="−2σ",
             row=row,
             col=col,
+            annotate=annotate,
         )
-        for sign, tag, pos in (
-            (+1.0, "+2σ", "top right"),
-            (-1.0, "−2σ", "bottom right"),
-        ):
-            y_val = stats.mean + sign * stats.sd2
-            _hline(
-                y_val,
-                line_dash="dash",
-                line_color=_COLOR_SIGMA2,
-                line_width=1.0,
-                text=f"{tag} ({y_val:.3g})",
-                position=pos,
-            )
 
     if include_sigma and config.show_1sigma and stats.sd1 > 0:
-        fig.add_hrect(
-            y0=stats.mean - stats.sd1,
-            y1=stats.mean + stats.sd1,
+        _add_sigma_band(
+            fig,
+            mean=stats.mean,
+            sigma_val=stats.sd1,
             fillcolor="rgba(37, 99, 235, 0.09)",
-            line_width=0,
+            line_dash="dot",
+            line_color=_COLOR_SIGMA1,
+            plus_tag="+1σ",
+            minus_tag="−1σ",
             row=row,
             col=col,
+            annotate=annotate,
         )
-        for sign, tag, pos in (
-            (+1.0, "+1σ", "top right"),
-            (-1.0, "−1σ", "bottom right"),
-        ):
-            y_val = stats.mean + sign * stats.sd1
-            _hline(
-                y_val,
-                line_dash="dot",
-                line_color=_COLOR_SIGMA1,
-                line_width=1.0,
-                text=f"{tag} ({y_val:.3g})",
-                position=pos,
-            )
 
     if include_sigma and config.show_mean:
-        _hline(
+        _add_qc_hline(
+            fig,
             stats.mean,
             line_dash="dot",
             line_color="#0f172a",
             line_width=1.1,
+            row=row,
+            col=col,
+            annotate=annotate,
             text=f"Mean ({stats.mean:.3g})",
             position="top left",
             xshift=4,
         )
 
     if config.upper_limit is not None:
-        _hline(
+        _add_qc_hline(
+            fig,
             config.upper_limit,
             line_dash="dash",
             line_color=_COLOR_LIMIT,
             line_width=1.6,
+            row=row,
+            col=col,
+            annotate=annotate,
             text=f"Upper Limit ({config.upper_limit:g})",
             position="top right",
             font_size=10,
         )
 
     if config.lower_limit is not None:
-        _hline(
+        _add_qc_hline(
+            fig,
             config.lower_limit,
             line_dash="dash",
             line_color=_COLOR_LIMIT,
             line_width=1.6,
+            row=row,
+            col=col,
+            annotate=annotate,
             text=f"Lower Limit ({config.lower_limit:g})",
             position="bottom right",
             font_size=10,
         )
+
+
+def _in_spec_fill_color(in_spec_pct: float | None) -> str:
+    if in_spec_pct is None:
+        return "#f8fafc"
+    if in_spec_pct >= _IN_SPEC_GOOD_PCT:
+        return "#dcfce7"
+    if in_spec_pct >= _IN_SPEC_WARN_PCT:
+        return "#fef3c7"
+    return "#fee2e2"
+
+
+def _format_stats_table_row(st: ColumnQcStats) -> list[str]:
+    return [
+        st.column,
+        f"{st.count:,}",
+        f"{st.missing_count:,}",
+        f"{st.frequency_hz:.2f}" if st.frequency_hz > 0 else "—",
+        f"{st.gap_count} (max {st.max_gap_s:.1f}s)" if st.gap_count > 0 else "0",
+        f"{st.mean:.4g}",
+        f"{st.median:.4g}",
+        f"{st.sd1:.4g}",
+        f"±{st.sd2:.4g}",
+        f"{st.rms:.4g}",
+        f"{st.min_val:.4g}",
+        f"{st.max_val:.4g}",
+        f"{st.p2p:.4g}",
+        f"{st.exceedance_count:,} ({st.limit_basis})"
+        if st.limit_basis != "None"
+        else "—",
+        f"{st.in_spec_pct:.2f}%" if st.in_spec_pct is not None else "—",
+    ]
 
 
 def _build_stats_table_trace(stats_list: list[ColumnQcStats]) -> go.Table:
@@ -438,48 +508,16 @@ def _build_stats_table_trace(stats_list: list[ColumnQcStats]) -> go.Table:
         "Exceedances",
         "In-Spec (%)",
     ]
-    in_spec_fills: list[str] = []
-    for st in stats_list:
-        if st.in_spec_pct is None:
-            in_spec_fills.append("#f8fafc")
-        elif st.in_spec_pct >= 99.0:
-            in_spec_fills.append("#dcfce7")
-        elif st.in_spec_pct >= 95.0:
-            in_spec_fills.append("#fef3c7")
-        else:
-            in_spec_fills.append("#fee2e2")
-
+    in_spec_fills = [_in_spec_fill_color(st.in_spec_pct) for st in stats_list]
     row_bg = ["#ffffff" if i % 2 == 0 else "#f8fafc" for i in range(len(stats_list))]
     cell_colors = [row_bg] * (len(headers) - 1) + [in_spec_fills]
 
-    cells = [
-        [st.column for st in stats_list],
-        [f"{st.count:,}" for st in stats_list],
-        [f"{st.missing_count:,}" for st in stats_list],
-        [f"{st.frequency_hz:.2f}" if st.frequency_hz > 0 else "—" for st in stats_list],
-        [
-            f"{st.gap_count} (max {st.max_gap_s:.1f}s)" if st.gap_count > 0 else "0"
-            for st in stats_list
-        ],
-        [f"{st.mean:.4g}" for st in stats_list],
-        [f"{st.median:.4g}" for st in stats_list],
-        [f"{st.sd1:.4g}" for st in stats_list],
-        [f"±{st.sd2:.4g}" for st in stats_list],
-        [f"{st.rms:.4g}" for st in stats_list],
-        [f"{st.min_val:.4g}" for st in stats_list],
-        [f"{st.max_val:.4g}" for st in stats_list],
-        [f"{st.p2p:.4g}" for st in stats_list],
-        [
-            f"{st.exceedance_count:,} ({st.limit_basis})"
-            if st.limit_basis != "None"
-            else "—"
-            for st in stats_list
-        ],
-        [
-            f"{st.in_spec_pct:.2f}%" if st.in_spec_pct is not None else "—"
-            for st in stats_list
-        ],
-    ]
+    rows = [_format_stats_table_row(st) for st in stats_list]
+    cells = (
+        [list(col) for col in zip(*rows, strict=True)]
+        if rows
+        else [[] for _ in headers]
+    )
     return go.Table(
         header={
             "values": headers,
@@ -498,16 +536,10 @@ def _build_stats_table_trace(stats_list: list[ColumnQcStats]) -> go.Table:
     )
 
 
-def make_timeseries_qc_plotly_figure(
+def _build_qc_subtitle(
     dataset: MultiColTimeSeries,
-    stats_list: list[ColumnQcStats],
     config: TimeSeriesQcConfig,
-) -> go.Figure:
-    """Build an interactive WebGL Plotly HTML QC dashboard for ASCII/CSV time-series data."""
-    if not stats_list:
-        raise ValueError("Cannot build Time-Series QC figure with zero columns.")
-
-    title = config.title.strip() or f"Time-Series Data QC — {dataset.source_path.name}"
+) -> str:
     sub_parts: list[str] = []
     if config.vessel:
         sub_parts.append(f"Vessel: {config.vessel}")
@@ -529,10 +561,376 @@ def make_timeseries_qc_plotly_figure(
         sub_parts.append(
             f"{dataset.frequency.large_gap_count} time gap(s) (max {dataset.frequency.max_gap_s:.1f}s)"
         )
-    subtitle = " | ".join(sub_parts)
+    return " | ".join(sub_parts)
 
+
+def _add_qc_series_traces(
+    fig: go.Figure,
+    times_full: pd.Series,
+    raw_vals: np.ndarray,
+    st: ColumnQcStats,
+    config: TimeSeriesQcConfig,
+    *,
+    color: str,
+    median_dt_s: float,
+    row_idx: int,
+    overlay_mode: bool,
+) -> None:
+    safe_col_hover = escape_plotly_hover(st.column)
+    plot_t, plot_v = _prepare_plot_arrays(
+        times_full,
+        raw_vals,
+        break_gaps=config.break_gaps,
+        median_dt_s=median_dt_s,
+    )
+    fig.add_trace(
+        go.Scattergl(
+            x=plot_t,
+            y=plot_v,
+            mode="lines",
+            name=st.column,
+            legendgroup=st.column,
+            connectgaps=False,
+            line={"color": color, "width": 1.6},
+            hovertemplate=f"%{{x}}<br>{safe_col_hover}: %{{y:.4g}}<extra></extra>",
+        ),
+        row=row_idx,
+        col=1,
+    )
+
+    if config.rolling_window >= 2:
+        roll_vals = (
+            pd.Series(raw_vals)
+            .rolling(window=config.rolling_window, min_periods=1, center=True)
+            .mean()
+            .to_numpy(dtype=float)
+        )
+        roll_t, roll_v = _prepare_plot_arrays(
+            times_full,
+            roll_vals,
+            break_gaps=config.break_gaps,
+            median_dt_s=median_dt_s,
+        )
+        roll_line: dict[str, Any] = (
+            {"color": color, "width": 2.0, "dash": "dash"}
+            if overlay_mode
+            else {"color": _COLOR_ROLLING, "width": 2.0}
+        )
+        roll_hover = (
+            f"%{{x}}<br>{safe_col_hover} Rolling: %{{y:.4g}}<extra></extra>"
+            if overlay_mode
+            else "%{x}<br>Rolling Mean: %{y:.4g}<extra></extra>"
+        )
+        fig.add_trace(
+            go.Scattergl(
+                x=roll_t,
+                y=roll_v,
+                mode="lines",
+                name=f"{st.column} Rolling ({config.rolling_window})",
+                legendgroup=st.column,
+                connectgaps=False,
+                line=roll_line,
+                hovertemplate=roll_hover,
+            ),
+            row=row_idx,
+            col=1,
+        )
+
+    if config.highlight_exceedances and st.exceedance_count > 0:
+        exc_mask, _ = _compute_exceedance_mask(
+            raw_vals,
+            mean=st.mean,
+            sd1=st.sd1,
+            show_1sigma=config.show_1sigma,
+            show_2sigma=config.show_2sigma,
+            lower_limit=config.lower_limit,
+            upper_limit=config.upper_limit,
+        )
+        exc_indices = np.where(exc_mask)[0]
+        if len(exc_indices) > _MAX_EXCEEDANCE_MARKERS:
+            step = math.ceil(len(exc_indices) / _MAX_EXCEEDANCE_MARKERS)
+            exc_indices = exc_indices[::step]
+        exc_name = (
+            f"{st.column} Out of Limit"
+            if overlay_mode
+            else f"{st.column} Out of Limit ({st.limit_basis})"
+        )
+        exc_marker: dict[str, Any] = (
+            {"color": _COLOR_LIMIT, "size": 5}
+            if overlay_mode
+            else {"color": _COLOR_LIMIT, "size": 5, "symbol": "circle"}
+        )
+        exc_hover = (
+            f"%{{x}}<br>{safe_col_hover} OUT OF LIMIT: %{{y:.4g}}<extra></extra>"
+            if overlay_mode
+            else (
+                f"%{{x}}<br>OUT OF LIMIT ({escape_plotly_hover(st.limit_basis)}): "
+                "%{y:.4g}<extra></extra>"
+            )
+        )
+        fig.add_trace(
+            go.Scattergl(
+                x=times_full.iloc[exc_indices],
+                y=raw_vals[exc_indices],
+                mode="markers",
+                name=exc_name,
+                legendgroup=st.column,
+                marker=exc_marker,
+                hovertemplate=exc_hover,
+            ),
+            row=row_idx,
+            col=1,
+        )
+
+
+def _build_stacked_qc_figure(
+    dataset: MultiColTimeSeries,
+    stats_list: list[ColumnQcStats],
+    config: TimeSeriesQcConfig,
+    *,
+    table_height_px: int,
+    rangeselector: dict[str, Any],
+) -> tuple[go.Figure, int]:
     df = dataset.data
     times_full = df["Datetime"]
+    n_cols = len(stats_list)
+    total_rows = 1 + n_cols
+    plot_row_px = 360 if n_cols <= 3 else 315
+    v_gap_px = 78 if config.include_histogram else 64
+    total_height = max(
+        840,
+        175 + table_height_px + plot_row_px * n_cols + v_gap_px * (total_rows - 1),
+    )
+    plot_area_px = max(400, total_height - 190)
+    max_valid_v_spacing = max(0.02, (1.0 / total_rows) - 0.02)
+    v_spacing = min(max_valid_v_spacing, max(0.04, v_gap_px / plot_area_px))
+    tbl_frac = min(0.26, max(0.10, table_height_px / plot_area_px))
+    rem_frac = (1.0 - tbl_frac) / n_cols
+    row_heights = [tbl_frac] + [rem_frac] * n_cols
+
+    if config.include_histogram:
+        specs_hist: list[list[dict[str, Any] | None]] = [
+            [{"type": "table", "colspan": 2}, None]
+        ] + [[{"type": "xy"}, {"type": "xy"}] for _ in stats_list]
+        subplot_titles: list[str] = ["Basic Data Statistics"]
+        for st in stats_list:
+            subplot_titles.extend([st.column, f"{st.column} Distribution"])
+        fig = make_subplots(
+            rows=total_rows,
+            cols=2,
+            column_widths=[0.79, 0.21],
+            row_heights=row_heights,
+            specs=specs_hist,
+            vertical_spacing=v_spacing,
+            horizontal_spacing=0.06,
+            subplot_titles=tuple(subplot_titles),
+        )
+    else:
+        specs_stack = [[{"type": "table"}]] + [[{"type": "xy"}] for _ in stats_list]
+        subplot_titles = ["Basic Data Statistics"] + [st.column for st in stats_list]
+        fig = make_subplots(
+            rows=total_rows,
+            cols=1,
+            shared_xaxes=True,
+            row_heights=row_heights,
+            specs=specs_stack,
+            vertical_spacing=v_spacing,
+            subplot_titles=tuple(subplot_titles),
+        )
+
+    fig.add_trace(_build_stats_table_trace(stats_list), row=1, col=1)
+
+    for idx, st in enumerate(stats_list):
+        row_idx = idx + 2
+        color = _SERIES_COLORS[idx % len(_SERIES_COLORS)]
+        raw_vals = df[st.column].to_numpy(dtype=float)
+
+        _add_qc_series_traces(
+            fig,
+            times_full,
+            raw_vals,
+            st,
+            config,
+            color=color,
+            median_dt_s=dataset.frequency.median_dt_s,
+            row_idx=row_idx,
+            overlay_mode=False,
+        )
+        _add_limit_lines(
+            fig,
+            st,
+            config,
+            row=row_idx,
+            col=1,
+            include_sigma=True,
+            annotate=True,
+        )
+
+        fig.update_yaxes(title_text=st.column, title_standoff=10, row=row_idx, col=1)
+        if config.include_histogram:
+            if idx > 0:
+                # Synchronize x-axes across stacked time-series when 2-column histogram layout is used
+                fig.update_xaxes(matches="x", row=row_idx, col=1)
+            fig.update_xaxes(showticklabels=(row_idx == total_rows), row=row_idx, col=1)
+
+        if config.include_histogram:
+            finite_vals = raw_vals[np.isfinite(raw_vals)]
+            fig.add_trace(
+                go.Histogram(
+                    y=finite_vals,
+                    orientation="h",
+                    nbinsy=_STACKED_HIST_BINS,
+                    name=f"{st.column} Hist",
+                    legendgroup=st.column,
+                    showlegend=False,
+                    marker={"color": color, "opacity": 0.72},
+                    hovertemplate="Value: %{y:.4g}<br>Count: %{x}<extra></extra>",
+                ),
+                row=row_idx,
+                col=2,
+            )
+            _add_limit_lines(
+                fig,
+                st,
+                config,
+                row=row_idx,
+                col=2,
+                include_sigma=True,
+                annotate=False,
+            )
+            # Link histogram y-axis to its corresponding time-series subplot y-axis
+            ts_yaxis_name = f"y{2 * idx + 1}" if idx > 0 else "y"
+            fig.update_yaxes(
+                matches=ts_yaxis_name, showticklabels=False, row=row_idx, col=2
+            )
+            if row_idx == total_rows:
+                fig.update_xaxes(
+                    title_text="Count", title_standoff=6, row=row_idx, col=2
+                )
+
+    fig.update_xaxes(rangeselector=rangeselector, row=2, col=1)
+    fig.update_xaxes(
+        title_text=f"Time ({dataset.datetime_label})",
+        title_standoff=8,
+        row=total_rows,
+        col=1,
+    )
+    return fig, total_height
+
+
+def _build_overlay_qc_figure(
+    dataset: MultiColTimeSeries,
+    stats_list: list[ColumnQcStats],
+    config: TimeSeriesQcConfig,
+    *,
+    table_height_px: int,
+    rangeselector: dict[str, Any],
+) -> tuple[go.Figure, int]:
+    df = dataset.data
+    times_full = df["Datetime"]
+    n_cols = len(stats_list)
+    total_rows = 3 if config.include_histogram else 2
+    total_height = 1050 if config.include_histogram else 860
+    tbl_frac = min(0.26, max(0.14, table_height_px / total_height))
+    specs_ov: list[list[dict[str, Any] | None]]
+    titles_ov: tuple[str, ...]
+    if config.include_histogram:
+        row_heights = [tbl_frac, (1.0 - tbl_frac) * 0.68, (1.0 - tbl_frac) * 0.32]
+        specs_ov = [[{"type": "table"}], [{"type": "xy"}], [{"type": "xy"}]]
+        titles_ov = (
+            "Basic Data Statistics",
+            "Time-Series Overlay",
+            "Value Distribution",
+        )
+    else:
+        row_heights = [tbl_frac, 1.0 - tbl_frac]
+        specs_ov = [[{"type": "table"}], [{"type": "xy"}]]
+        titles_ov = ("Basic Data Statistics", "Time-Series Overlay")
+
+    fig = make_subplots(
+        rows=total_rows,
+        cols=1,
+        row_heights=row_heights,
+        specs=specs_ov,
+        vertical_spacing=0.07,
+        subplot_titles=titles_ov,
+    )
+    fig.add_trace(_build_stats_table_trace(stats_list), row=1, col=1)
+
+    for idx, st in enumerate(stats_list):
+        color = _SERIES_COLORS[idx % len(_SERIES_COLORS)]
+        raw_vals = df[st.column].to_numpy(dtype=float)
+
+        _add_qc_series_traces(
+            fig,
+            times_full,
+            raw_vals,
+            st,
+            config,
+            color=color,
+            median_dt_s=dataset.frequency.median_dt_s,
+            row_idx=2,
+            overlay_mode=True,
+        )
+
+        if config.include_histogram:
+            finite_vals = raw_vals[np.isfinite(raw_vals)]
+            fig.add_trace(
+                go.Histogram(
+                    x=finite_vals,
+                    nbinsx=_OVERLAY_HIST_BINS,
+                    name=st.column,
+                    legendgroup=st.column,
+                    showlegend=False,
+                    marker={"color": color},
+                    opacity=0.55 if n_cols > 1 else 0.78,
+                ),
+                row=3,
+                col=1,
+            )
+
+    # In Overlay mode, show σ/mean lines only when unambiguous (single series)
+    # while always drawing user-defined specification limits.
+    _add_limit_lines(
+        fig,
+        stats_list[0],
+        config,
+        row=2,
+        col=1,
+        include_sigma=(n_cols == 1),
+        annotate=True,
+    )
+    fig.update_xaxes(
+        title_text=f"Time ({dataset.datetime_label})",
+        rangeselector=rangeselector,
+        row=2,
+        col=1,
+    )
+    fig.update_yaxes(
+        title_text=stats_list[0].column if n_cols == 1 else "Value",
+        row=2,
+        col=1,
+    )
+    if config.include_histogram:
+        fig.update_layout(barmode="overlay")
+        fig.update_xaxes(title_text="Value", row=3, col=1)
+        fig.update_yaxes(title_text="Count", row=3, col=1)
+
+    return fig, total_height
+
+
+def make_timeseries_qc_plotly_figure(
+    dataset: MultiColTimeSeries,
+    stats_list: list[ColumnQcStats],
+    config: TimeSeriesQcConfig,
+) -> go.Figure:
+    """Build an interactive WebGL Plotly HTML QC dashboard for ASCII/CSV time-series data."""
+    if not stats_list:
+        raise ValueError("Cannot build Time-Series QC figure with zero columns.")
+
+    title = config.title.strip() or f"Time-Series Data QC — {dataset.source_path.name}"
+    subtitle = _build_qc_subtitle(dataset, config)
+
     n_cols = len(stats_list)
     table_height_px = min(280, 95 + 26 * n_cols)
 
@@ -549,366 +947,21 @@ def make_timeseries_qc_plotly_figure(
     }
 
     if config.layout_mode == "Stacked":
-        total_rows = 1 + n_cols
-        plot_row_px = 360 if n_cols <= 3 else 315
-        v_gap_px = 78 if config.include_histogram else 64
-        total_height = max(
-            840,
-            175 + table_height_px + plot_row_px * n_cols + v_gap_px * (total_rows - 1),
-        )
-        plot_area_px = max(400, total_height - 190)
-        max_valid_v_spacing = max(0.02, (1.0 / total_rows) - 0.02)
-        v_spacing = min(max_valid_v_spacing, max(0.04, v_gap_px / plot_area_px))
-        tbl_frac = min(0.26, max(0.10, table_height_px / plot_area_px))
-        rem_frac = (1.0 - tbl_frac) / n_cols
-        row_heights = [tbl_frac] + [rem_frac] * n_cols
-
-        if config.include_histogram:
-            specs_hist: list[list[dict[str, Any] | None]] = [
-                [{"type": "table", "colspan": 2}, None]
-            ] + [[{"type": "xy"}, {"type": "xy"}] for _ in stats_list]
-            subplot_titles: list[str] = ["Basic Data Statistics"]
-            for st in stats_list:
-                subplot_titles.extend([st.column, f"{st.column} Distribution"])
-            fig = make_subplots(
-                rows=total_rows,
-                cols=2,
-                column_widths=[0.79, 0.21],
-                row_heights=row_heights,
-                specs=specs_hist,
-                vertical_spacing=v_spacing,
-                horizontal_spacing=0.06,
-                subplot_titles=tuple(subplot_titles),
-            )
-        else:
-            specs_stack = [[{"type": "table"}]] + [[{"type": "xy"}] for _ in stats_list]
-            subplot_titles = ["Basic Data Statistics"] + [
-                st.column for st in stats_list
-            ]
-            fig = make_subplots(
-                rows=total_rows,
-                cols=1,
-                shared_xaxes=True,
-                row_heights=row_heights,
-                specs=specs_stack,
-                vertical_spacing=v_spacing,
-                subplot_titles=tuple(subplot_titles),
-            )
-
-        fig.add_trace(_build_stats_table_trace(stats_list), row=1, col=1)
-
-        for idx, st in enumerate(stats_list):
-            row_idx = idx + 2
-            color = _SERIES_COLORS[idx % len(_SERIES_COLORS)]
-            raw_vals = df[st.column].to_numpy(dtype=float)
-            safe_col_hover = escape_plotly_hover(st.column)
-
-            plot_t, plot_v = _prepare_plot_arrays(
-                times_full,
-                raw_vals,
-                break_gaps=config.break_gaps,
-                median_dt_s=dataset.frequency.median_dt_s,
-            )
-            fig.add_trace(
-                go.Scattergl(
-                    x=plot_t,
-                    y=plot_v,
-                    mode="lines",
-                    name=st.column,
-                    legendgroup=st.column,
-                    connectgaps=False,
-                    line={"color": color, "width": 1.6},
-                    hovertemplate=(
-                        f"%{{x}}<br>{safe_col_hover}: %{{y:.4g}}<extra></extra>"
-                    ),
-                ),
-                row=row_idx,
-                col=1,
-            )
-
-            if config.rolling_window >= 2:
-                roll_vals = (
-                    pd.Series(raw_vals)
-                    .rolling(window=config.rolling_window, min_periods=1, center=True)
-                    .mean()
-                    .to_numpy(dtype=float)
-                )
-                roll_t, roll_v = _prepare_plot_arrays(
-                    times_full,
-                    roll_vals,
-                    break_gaps=config.break_gaps,
-                    median_dt_s=dataset.frequency.median_dt_s,
-                )
-                fig.add_trace(
-                    go.Scattergl(
-                        x=roll_t,
-                        y=roll_v,
-                        mode="lines",
-                        name=f"{st.column} Rolling ({config.rolling_window})",
-                        legendgroup=st.column,
-                        connectgaps=False,
-                        line={"color": _COLOR_ROLLING, "width": 2.0},
-                        hovertemplate=("%{x}<br>Rolling Mean: %{y:.4g}<extra></extra>"),
-                    ),
-                    row=row_idx,
-                    col=1,
-                )
-
-            if config.highlight_exceedances and st.exceedance_count > 0:
-                exc_mask, _ = _compute_exceedance_mask(
-                    raw_vals,
-                    mean=st.mean,
-                    sd1=st.sd1,
-                    show_1sigma=config.show_1sigma,
-                    show_2sigma=config.show_2sigma,
-                    lower_limit=config.lower_limit,
-                    upper_limit=config.upper_limit,
-                )
-                exc_indices = np.where(exc_mask)[0]
-                if len(exc_indices) > _MAX_EXCEEDANCE_MARKERS:
-                    step = math.ceil(len(exc_indices) / _MAX_EXCEEDANCE_MARKERS)
-                    exc_indices = exc_indices[::step]
-                fig.add_trace(
-                    go.Scattergl(
-                        x=times_full.iloc[exc_indices],
-                        y=raw_vals[exc_indices],
-                        mode="markers",
-                        name=f"{st.column} Out of Limit ({st.limit_basis})",
-                        legendgroup=st.column,
-                        marker={"color": _COLOR_LIMIT, "size": 5, "symbol": "circle"},
-                        hovertemplate=(
-                            f"%{{x}}<br>OUT OF LIMIT ({escape_plotly_hover(st.limit_basis)}): "
-                            "%{y:.4g}<extra></extra>"
-                        ),
-                    ),
-                    row=row_idx,
-                    col=1,
-                )
-
-            _add_limit_lines(
-                fig,
-                st,
-                config,
-                row=row_idx,
-                col=1,
-                include_sigma=True,
-                annotate=True,
-            )
-
-            fig.update_yaxes(
-                title_text=st.column, title_standoff=10, row=row_idx, col=1
-            )
-            if config.include_histogram:
-                if idx > 0:
-                    # Synchronize x-axes across stacked time-series when 2-column histogram layout is used
-                    fig.update_xaxes(matches="x", row=row_idx, col=1)
-                fig.update_xaxes(
-                    showticklabels=(row_idx == total_rows), row=row_idx, col=1
-                )
-
-            if config.include_histogram:
-                finite_vals = raw_vals[np.isfinite(raw_vals)]
-                fig.add_trace(
-                    go.Histogram(
-                        y=finite_vals,
-                        orientation="h",
-                        nbinsy=40,
-                        name=f"{st.column} Hist",
-                        legendgroup=st.column,
-                        showlegend=False,
-                        marker={"color": color, "opacity": 0.72},
-                        hovertemplate="Value: %{y:.4g}<br>Count: %{x}<extra></extra>",
-                    ),
-                    row=row_idx,
-                    col=2,
-                )
-                _add_limit_lines(
-                    fig,
-                    st,
-                    config,
-                    row=row_idx,
-                    col=2,
-                    include_sigma=True,
-                    annotate=False,
-                )
-                # Link histogram y-axis to its corresponding time-series subplot y-axis
-                ts_yaxis_name = f"y{2 * idx + 1}" if idx > 0 else "y"
-                fig.update_yaxes(
-                    matches=ts_yaxis_name, showticklabels=False, row=row_idx, col=2
-                )
-                if row_idx == total_rows:
-                    fig.update_xaxes(
-                        title_text="Count", title_standoff=6, row=row_idx, col=2
-                    )
-
-        fig.update_xaxes(rangeselector=rangeselector, row=2, col=1)
-        fig.update_xaxes(
-            title_text=f"Time ({dataset.datetime_label})",
-            title_standoff=8,
-            row=total_rows,
-            col=1,
-        )
-
-    else:
-        # Overlay mode: all selected columns on one shared time-series subplot
-        total_rows = 3 if config.include_histogram else 2
-        total_height = 1050 if config.include_histogram else 860
-        tbl_frac = min(0.26, max(0.14, table_height_px / total_height))
-        specs_ov: list[list[dict[str, Any] | None]]
-        titles_ov: tuple[str, ...]
-        if config.include_histogram:
-            row_heights = [tbl_frac, (1.0 - tbl_frac) * 0.68, (1.0 - tbl_frac) * 0.32]
-            specs_ov = [[{"type": "table"}], [{"type": "xy"}], [{"type": "xy"}]]
-            titles_ov = (
-                "Basic Data Statistics",
-                "Time-Series Overlay",
-                "Value Distribution",
-            )
-        else:
-            row_heights = [tbl_frac, 1.0 - tbl_frac]
-            specs_ov = [[{"type": "table"}], [{"type": "xy"}]]
-            titles_ov = ("Basic Data Statistics", "Time-Series Overlay")
-
-        fig = make_subplots(
-            rows=total_rows,
-            cols=1,
-            row_heights=row_heights,
-            specs=specs_ov,
-            vertical_spacing=0.07,
-            subplot_titles=titles_ov,
-        )
-        fig.add_trace(_build_stats_table_trace(stats_list), row=1, col=1)
-
-        for idx, st in enumerate(stats_list):
-            color = _SERIES_COLORS[idx % len(_SERIES_COLORS)]
-            raw_vals = df[st.column].to_numpy(dtype=float)
-            safe_col_hover = escape_plotly_hover(st.column)
-            plot_t, plot_v = _prepare_plot_arrays(
-                times_full,
-                raw_vals,
-                break_gaps=config.break_gaps,
-                median_dt_s=dataset.frequency.median_dt_s,
-            )
-            fig.add_trace(
-                go.Scattergl(
-                    x=plot_t,
-                    y=plot_v,
-                    mode="lines",
-                    name=st.column,
-                    legendgroup=st.column,
-                    connectgaps=False,
-                    line={"color": color, "width": 1.6},
-                    hovertemplate=(
-                        f"%{{x}}<br>{safe_col_hover}: %{{y:.4g}}<extra></extra>"
-                    ),
-                ),
-                row=2,
-                col=1,
-            )
-
-            if config.rolling_window >= 2:
-                roll_vals = (
-                    pd.Series(raw_vals)
-                    .rolling(window=config.rolling_window, min_periods=1, center=True)
-                    .mean()
-                    .to_numpy(dtype=float)
-                )
-                roll_t, roll_v = _prepare_plot_arrays(
-                    times_full,
-                    roll_vals,
-                    break_gaps=config.break_gaps,
-                    median_dt_s=dataset.frequency.median_dt_s,
-                )
-                fig.add_trace(
-                    go.Scattergl(
-                        x=roll_t,
-                        y=roll_v,
-                        mode="lines",
-                        name=f"{st.column} Rolling ({config.rolling_window})",
-                        legendgroup=st.column,
-                        connectgaps=False,
-                        line={"color": color, "width": 2.0, "dash": "dash"},
-                        hovertemplate=(
-                            f"%{{x}}<br>{safe_col_hover} Rolling: %{{y:.4g}}<extra></extra>"
-                        ),
-                    ),
-                    row=2,
-                    col=1,
-                )
-
-            if config.highlight_exceedances and st.exceedance_count > 0:
-                exc_mask, _ = _compute_exceedance_mask(
-                    raw_vals,
-                    mean=st.mean,
-                    sd1=st.sd1,
-                    show_1sigma=config.show_1sigma,
-                    show_2sigma=config.show_2sigma,
-                    lower_limit=config.lower_limit,
-                    upper_limit=config.upper_limit,
-                )
-                exc_indices = np.where(exc_mask)[0]
-                if len(exc_indices) > _MAX_EXCEEDANCE_MARKERS:
-                    step = math.ceil(len(exc_indices) / _MAX_EXCEEDANCE_MARKERS)
-                    exc_indices = exc_indices[::step]
-                fig.add_trace(
-                    go.Scattergl(
-                        x=times_full.iloc[exc_indices],
-                        y=raw_vals[exc_indices],
-                        mode="markers",
-                        name=f"{st.column} Out of Limit",
-                        legendgroup=st.column,
-                        marker={"color": _COLOR_LIMIT, "size": 5},
-                        hovertemplate=(
-                            f"%{{x}}<br>{safe_col_hover} OUT OF LIMIT: "
-                            "%{y:.4g}<extra></extra>"
-                        ),
-                    ),
-                    row=2,
-                    col=1,
-                )
-
-            if config.include_histogram:
-                finite_vals = raw_vals[np.isfinite(raw_vals)]
-                fig.add_trace(
-                    go.Histogram(
-                        x=finite_vals,
-                        nbinsx=45,
-                        name=st.column,
-                        legendgroup=st.column,
-                        showlegend=False,
-                        marker={"color": color},
-                        opacity=0.55 if n_cols > 1 else 0.78,
-                    ),
-                    row=3,
-                    col=1,
-                )
-
-        # In Overlay mode, show σ/mean lines only when unambiguous (single series)
-        # while always drawing user-defined specification limits.
-        _add_limit_lines(
-            fig,
-            stats_list[0],
+        fig, total_height = _build_stacked_qc_figure(
+            dataset,
+            stats_list,
             config,
-            row=2,
-            col=1,
-            include_sigma=(n_cols == 1),
-            annotate=True,
-        )
-        fig.update_xaxes(
-            title_text=f"Time ({dataset.datetime_label})",
+            table_height_px=table_height_px,
             rangeselector=rangeselector,
-            row=2,
-            col=1,
         )
-        fig.update_yaxes(
-            title_text=stats_list[0].column if n_cols == 1 else "Value",
-            row=2,
-            col=1,
+    else:
+        fig, total_height = _build_overlay_qc_figure(
+            dataset,
+            stats_list,
+            config,
+            table_height_px=table_height_px,
+            rangeselector=rangeselector,
         )
-        if config.include_histogram:
-            fig.update_layout(barmode="overlay")
-            fig.update_xaxes(title_text="Value", row=3, col=1)
-            fig.update_yaxes(title_text="Count", row=3, col=1)
 
     fig.update_layout(
         title={
@@ -997,7 +1050,7 @@ def run_timeseries_qc(
         progress(65)
 
     timestamp = make_timestamp_prefix(datetime.now())
-    stem_slug = _slug(dataset.source_path.stem)
+    stem_slug = slugify(dataset.source_path.stem, default="data")
 
     html_path = out_dir / f"{timestamp}_{stem_slug}_Data_QC.html"
     fig = make_timeseries_qc_plotly_figure(dataset, stats_list, config)

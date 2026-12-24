@@ -23,7 +23,7 @@ from fgmg_survey_toolkit.core.readers.svp import (
     compute_svp_stats,
     decimal_degrees_to_ddm,
 )
-from fgmg_survey_toolkit.core.reporting import COLOR_SV
+from fgmg_survey_toolkit.core.reporting import COLOR_SV, format_duration_seconds
 
 if TYPE_CHECKING:
     from fgmg_survey_toolkit.core.readers.kmall import (
@@ -63,6 +63,10 @@ _DEFAULT_MAX_COVERAGE_POINTS = 5_000
 _DEFAULT_COVERAGE_SMOOTH_WINDOW = 7
 _DEFAULT_COVERAGE_MAX_JUMP_M = 5_000.0
 _DEFAULT_GAP_BREAK_SEC = 60.0
+_EARTH_RADIUS_KM = 6371.0088
+_MPS_TO_KNOTS = 1.9438444924406
+_KM_PER_NM = 1.852
+_METERS_PER_DEG_LAT = 111_320.0
 _TRACK_COLORS: tuple[str, ...] = (
     COLOR_SV,
     "#d97706",
@@ -401,7 +405,87 @@ def _base_map_layers_js() -> str:
         targetMap.on("mousemove", function (e) {{
           coordControl.update(e.latlng);
         }});
+      }}
+
+      function addBadgeMarker(latlng, group, badgeClass, labelText, width) {{
+        const badgeWidth = width || Math.max(24, 12 + String(labelText).length * 7);
+        const selector = "." + badgeClass.split(" ")[0];
+        const icon = L.divIcon({{
+          className: "svp-marker-icon",
+          html: '<div class="' + badgeClass + '"></div>',
+          iconSize: [badgeWidth, 24],
+          iconAnchor: [badgeWidth / 2, 12],
+          popupAnchor: [0, -12]
+        }});
+        const marker = L.marker(latlng, {{ icon: icon }}).addTo(group);
+        function applyLabel() {{
+          const el = marker.getElement();
+          if (el) {{
+            const badge = el.querySelector(selector);
+            if (badge) badge.textContent = labelText;
+          }}
+        }}
+        marker.on("add", applyLabel);
+        applyLabel();
+        return marker;
       }}"""
+
+
+def _render_leaflet_map_shell(
+    *,
+    title: str,
+    subtitle: str,
+    toolbar_html: str,
+    data_const_name: str,
+    data_json: str,
+    map_script_body: str,
+) -> str:
+    """Render the shared Leaflet HTML document shell with banner, offline guard, and base layers."""
+    safe_title = _escape(title)
+    safe_subtitle = _escape(subtitle)
+    base_css = _base_map_css()
+    base_layers_js = _base_map_layers_js()
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_title}</title>
+  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" integrity="{LEAFLET_CSS_INTEGRITY}" crossorigin="" />
+  <style>
+{base_css}
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="map-banner" id="map-banner">
+    <h1>{safe_title}</h1>
+    <p>{safe_subtitle}</p>
+    <div class="map-toolbar">
+{toolbar_html}
+    </div>
+  </div>
+
+  <script src="{LEAFLET_JS_URL}" integrity="{LEAFLET_JS_INTEGRITY}" crossorigin=""></script>
+  <script>
+    (function () {{
+      const {data_const_name} = {data_json};
+
+      if (typeof L === "undefined") {{
+        document.getElementById("map").innerHTML =
+          '<div class="offline-warning"><strong>Leaflet could not be loaded.</strong>' +
+          '<p>Internet access is required to load Leaflet and map tiles from CDN.</p></div>';
+        return;
+      }}
+
+{base_layers_js}
+
+{map_script_body}
+    }})();
+  </script>
+</body>
+</html>
+"""
 
 
 def validate_map_coordinate(lat: float | None, lon: float | None) -> tuple[bool, str]:
@@ -441,20 +525,16 @@ def _parse_sort_key(profile: SvpProfile, index: int) -> tuple[int, str, int, str
     )
 
 
-def build_svp_sparkline_svg(
-    profile: SvpProfile,
-    *,
-    width: int = 276,
-    height: int = 128,
-) -> str:
-    """Build a compact inline SVG mini-profile of Sound Velocity (m/s) vs Depth (m)."""
-    df = profile.data
+def _extract_sparkline_series(
+    df: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Extract sorted, finite, decimated (depths, svs) arrays for the SVG sparkline."""
     if df.empty or "Depth" not in df.columns or "SV" not in df.columns:
-        return ""
+        return None
 
     valid = df[["Depth", "SV"]].dropna()
     if valid.empty:
-        return ""
+        return None
 
     # Sort by Depth ascending so upcasts render cleanly from surface to seabed
     valid = valid.sort_values("Depth", kind="mergesort")
@@ -465,20 +545,21 @@ def build_svp_sparkline_svg(
     depths = depths[finite_mask]
     svs = svs[finite_mask]
     if len(depths) == 0:
-        return ""
+        return None
 
     if len(depths) > _MAX_SPARKLINE_POINTS:
         idx = np.linspace(0, len(depths) - 1, _MAX_SPARKLINE_POINTS, dtype=int)
         depths = depths[idx]
         svs = svs[idx]
 
-    pad_l = 42.0
-    pad_r = 12.0
-    pad_t = 14.0
-    pad_b = 26.0
-    plot_w = max(10.0, width - pad_l - pad_r)
-    plot_h = max(10.0, height - pad_t - pad_b)
+    return depths, svs
 
+
+def _compute_sparkline_bounds(
+    depths: np.ndarray,
+    svs: np.ndarray,
+) -> tuple[float, float, float, float]:
+    """Compute (d_top, d_bot, sv_lo, sv_hi) plotting bounds for the SVG sparkline."""
     min_d = float(np.min(depths))
     max_d = float(np.max(depths))
     d_top = 0.0 if min_d >= 0.0 else min_d
@@ -493,6 +574,30 @@ def build_svp_sparkline_svg(
         margin = (max_sv - min_sv) * 0.08
         sv_lo = min_sv - margin
         sv_hi = max_sv + margin
+
+    return d_top, d_bot, sv_lo, sv_hi
+
+
+def build_svp_sparkline_svg(
+    profile: SvpProfile,
+    *,
+    width: int = 276,
+    height: int = 128,
+) -> str:
+    """Build a compact inline SVG mini-profile of Sound Velocity (m/s) vs Depth (m)."""
+    series = _extract_sparkline_series(profile.data)
+    if series is None:
+        return ""
+    depths, svs = series
+
+    pad_l = 42.0
+    pad_r = 12.0
+    pad_t = 14.0
+    pad_b = 26.0
+    plot_w = max(10.0, width - pad_l - pad_r)
+    plot_h = max(10.0, height - pad_t - pad_b)
+
+    d_top, d_bot, sv_lo, sv_hi = _compute_sparkline_bounds(depths, svs)
 
     def _x(val: float) -> float:
         return pad_l + ((val - sv_lo) / (sv_hi - sv_lo)) * plot_w
@@ -619,6 +724,25 @@ def _build_popup_rows(stats: SvpStats) -> list[tuple[str, str]]:
     return rows
 
 
+def _render_popup_card(
+    header_html: str,
+    rows: list[tuple[str, str]],
+    extra_html: str = "",
+) -> str:
+    """Render a Leaflet popup card with header HTML, key-value table, and optional footer."""
+    row_html = "".join(
+        f"<tr><th>{_escape(label)}</th><td>{_escape(val)}</td></tr>"
+        for label, val in rows
+    )
+    return (
+        f'<div class="svp-popup">'
+        f'<div class="svp-popup-header">{header_html}</div>'
+        f'<table class="svp-popup-table">{row_html}</table>'
+        f"{extra_html}"
+        f"</div>"
+    )
+
+
 def build_svp_marker_popup_html(
     profile: SvpProfile,
     *,
@@ -633,16 +757,7 @@ def build_svp_marker_popup_html(
         if stats.svp_number is not None
         else ""
     )
-    header = (
-        f'<div class="svp-popup-header">{badge}'
-        f"<strong>{_escape(stats.filename)}</strong></div>"
-    )
-
-    row_html = "".join(
-        f"<tr><th>{_escape(label)}</th><td>{_escape(val)}</td></tr>"
-        for label, val in _build_popup_rows(stats)
-    )
-    table = f'<table class="svp-popup-table">{row_html}</table>'
+    header_html = f"{badge}<strong>{_escape(stats.filename)}</strong>"
 
     sparkline = build_svp_sparkline_svg(profile)
     sparkline_block = (
@@ -665,13 +780,113 @@ def build_svp_marker_popup_html(
         f'<div class="svp-popup-links">{"".join(links)}</div>' if links else ""
     )
 
-    return f'<div class="svp-popup">{header}{table}{sparkline_block}{links_block}</div>'
+    return _render_popup_card(
+        header_html,
+        _build_popup_rows(stats),
+        f"{sparkline_block}{links_block}",
+    )
 
 
 def _build_tooltip_text(stats: SvpStats) -> str:
     if stats.svp_number is not None:
         return f"#{stats.svp_number} — {stats.filename}"
     return stats.filename
+
+
+def _render_svp_map_document(
+    *,
+    title: str,
+    subtitle: str,
+    markers_payload: list[dict[str, Any]],
+) -> str:
+    """Render the standalone Leaflet HTML document for SVP cast locations."""
+    toolbar_html = (
+        '      <button type="button" class="map-btn" id="btn-fit-bounds">Fit All Casts</button>\n'
+        '      <select class="cast-select" id="cast-jump" aria-label="Jump to SVP cast">\n'
+        '        <option value="">Jump to cast…</option>\n'
+        "      </select>"
+    )
+    map_script_body = f"""      const map = L.map("map", {{
+        center: [CASTS[0].lat, CASTS[0].lon],
+        zoom: 10,
+        layers: [esriImageryLayer, openseamapLayer]
+      }});
+
+      const markersGroup = L.layerGroup().addTo(map);
+      const markerById = new Map();
+      const latLngs = [];
+
+      const jumpSelect = document.getElementById("cast-jump");
+
+      CASTS.forEach(function (cast) {{
+        const ll = [cast.lat, cast.lon];
+        latLngs.push(ll);
+
+        const marker = addBadgeMarker(ll, markersGroup, "svp-marker-badge", cast.label);
+        marker.bindTooltip(cast.tooltip, {{
+          direction: "top",
+          offset: [0, -12]
+        }});
+        marker.bindPopup(cast.popup_html, {{
+          maxWidth: 340,
+          minWidth: 270
+        }});
+
+        markerById.set(String(cast.id), marker);
+
+        const opt = document.createElement("option");
+        opt.value = String(cast.id);
+        opt.textContent = "#" + cast.label + " — " + cast.filename;
+        jumpSelect.appendChild(opt);
+      }});
+
+      const overlays = {{
+        "OpenSeaMap Seamarks": openseamapLayer,
+        "SVP Cast Locations": markersGroup
+      }};
+
+      if (latLngs.length >= 2) {{
+        const trackLayer = L.polyline(latLngs, {{
+          color: "{COLOR_SV}",
+          weight: 2,
+          opacity: 0.55,
+          dashArray: "6, 6"
+        }}).addTo(map);
+        overlays["Cast Sequence Track"] = trackLayer;
+      }}
+
+      L.control.layers(BASE_LAYERS, overlays, {{ collapsed: false }}).addTo(map);
+      addScaleAndCoords(map);
+
+      function fitAllCasts() {{
+        if (latLngs.length === 1) {{
+          map.setView(latLngs[0], 11);
+        }} else {{
+          const bounds = L.latLngBounds(latLngs);
+          if (bounds.isValid()) {{
+            map.fitBounds(bounds, {{ padding: [50, 50], maxZoom: 13 }});
+          }}
+        }}
+      }}
+
+      fitAllCasts();
+
+      document.getElementById("btn-fit-bounds").addEventListener("click", fitAllCasts);
+      jumpSelect.addEventListener("change", function () {{
+        const marker = markerById.get(jumpSelect.value);
+        if (marker) {{
+          map.setView(marker.getLatLng(), Math.max(map.getZoom(), 11));
+          marker.openPopup();
+        }}
+      }});"""
+    return _render_leaflet_map_shell(
+        title=title,
+        subtitle=subtitle,
+        toolbar_html=toolbar_html,
+        data_const_name="CASTS",
+        data_json=_safe_json_for_script(markers_payload),
+        map_script_body=map_script_body,
+    )
 
 
 def make_svp_map_html(
@@ -767,151 +982,11 @@ def make_svp_map_html(
     subtitle_parts.append(cast_summary)
     subtitle_text = " · ".join(subtitle_parts)
 
-    markers_json = _safe_json_for_script(markers_payload)
-
-    safe_title = _escape(title)
-    safe_subtitle = _escape(subtitle_text)
-    base_css = _base_map_css()
-    base_layers_js = _base_map_layers_js()
-
-    html_doc = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{safe_title}</title>
-  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" integrity="{LEAFLET_CSS_INTEGRITY}" crossorigin="" />
-  <style>
-{base_css}
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-  <div class="map-banner" id="map-banner">
-    <h1>{safe_title}</h1>
-    <p>{safe_subtitle}</p>
-    <div class="map-toolbar">
-      <button type="button" class="map-btn" id="btn-fit-bounds">Fit All Casts</button>
-      <select class="cast-select" id="cast-jump" aria-label="Jump to SVP cast">
-        <option value="">Jump to cast…</option>
-      </select>
-    </div>
-  </div>
-
-  <script src="{LEAFLET_JS_URL}" integrity="{LEAFLET_JS_INTEGRITY}" crossorigin=""></script>
-  <script>
-    (function () {{
-      const CASTS = {markers_json};
-
-      if (typeof L === "undefined") {{
-        document.getElementById("map").innerHTML =
-          '<div class="offline-warning"><strong>Leaflet could not be loaded.</strong>' +
-          '<p>Internet access is required to load Leaflet and map tiles from CDN.</p></div>';
-        return;
-      }}
-
-{base_layers_js}
-
-      const map = L.map("map", {{
-        center: [CASTS[0].lat, CASTS[0].lon],
-        zoom: 10,
-        layers: [esriImageryLayer, openseamapLayer]
-      }});
-
-      const markersGroup = L.layerGroup().addTo(map);
-      const markerById = new Map();
-      const latLngs = [];
-
-      const jumpSelect = document.getElementById("cast-jump");
-
-      CASTS.forEach(function (cast) {{
-        const ll = [cast.lat, cast.lon];
-        latLngs.push(ll);
-
-        const badgeWidth = Math.max(24, 12 + String(cast.label).length * 7);
-        const icon = L.divIcon({{
-          className: "svp-marker-icon",
-          html: '<div class="svp-marker-badge"></div>',
-          iconSize: [badgeWidth, 24],
-          iconAnchor: [badgeWidth / 2, 12],
-          popupAnchor: [0, -12]
-        }});
-
-        const marker = L.marker(ll, {{ icon: icon }}).addTo(markersGroup);
-        marker.on("add", function () {{
-          const el = marker.getElement();
-          if (el) {{
-            const badge = el.querySelector(".svp-marker-badge");
-            if (badge) badge.textContent = cast.label;
-          }}
-        }});
-        const el = marker.getElement();
-        if (el) {{
-          const badge = el.querySelector(".svp-marker-badge");
-          if (badge) badge.textContent = cast.label;
-        }}
-
-        marker.bindTooltip(cast.tooltip, {{
-          direction: "top",
-          offset: [0, -12]
-        }});
-        marker.bindPopup(cast.popup_html, {{
-          maxWidth: 340,
-          minWidth: 270
-        }});
-
-        markerById.set(String(cast.id), marker);
-
-        const opt = document.createElement("option");
-        opt.value = String(cast.id);
-        opt.textContent = "#" + cast.label + " — " + cast.filename;
-        jumpSelect.appendChild(opt);
-      }});
-
-      const overlays = {{
-        "OpenSeaMap Seamarks": openseamapLayer,
-        "SVP Cast Locations": markersGroup
-      }};
-
-      if (latLngs.length >= 2) {{
-        const trackLayer = L.polyline(latLngs, {{
-          color: "{COLOR_SV}",
-          weight: 2,
-          opacity: 0.55,
-          dashArray: "6, 6"
-        }}).addTo(map);
-        overlays["Cast Sequence Track"] = trackLayer;
-      }}
-
-      L.control.layers(BASE_LAYERS, overlays, {{ collapsed: false }}).addTo(map);
-      addScaleAndCoords(map);
-
-      function fitAllCasts() {{
-        if (latLngs.length === 1) {{
-          map.setView(latLngs[0], 11);
-        }} else {{
-          const bounds = L.latLngBounds(latLngs);
-          if (bounds.isValid()) {{
-            map.fitBounds(bounds, {{ padding: [50, 50], maxZoom: 13 }});
-          }}
-        }}
-      }}
-
-      fitAllCasts();
-
-      document.getElementById("btn-fit-bounds").addEventListener("click", fitAllCasts);
-      jumpSelect.addEventListener("change", function () {{
-        const marker = markerById.get(jumpSelect.value);
-        if (marker) {{
-          map.setView(marker.getLatLng(), Math.max(map.getZoom(), 11));
-          marker.openPopup();
-        }}
-      }});
-    }})();
-  </script>
-</body>
-</html>
-"""
+    html_doc = _render_svp_map_document(
+        title=title,
+        subtitle=subtitle_text,
+        markers_payload=markers_payload,
+    )
     return html_doc, len(markers_payload), skipped_count
 
 
@@ -958,18 +1033,7 @@ def _haversine_km(lats: np.ndarray, lons: np.ndarray) -> float:
     dlon = np.deg2rad(lons[1:] - lons[:-1])
     a = np.sin(dlat / 2.0) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin(dlon / 2.0) ** 2
     c = 2.0 * np.arcsin(np.minimum(1.0, np.sqrt(a)))
-    return float(np.sum(6371.0088 * c))
-
-
-def _format_duration(seconds: float) -> str:
-    total = max(0, int(round(seconds)))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours > 0:
-        return f"{hours}h {minutes:02d}m {secs:02d}s"
-    if minutes > 0:
-        return f"{minutes}m {secs:02d}s"
-    return f"{secs}s"
+    return float(np.sum(_EARTH_RADIUS_KM * c))
 
 
 def _build_track_point_popup_html(
@@ -992,19 +1056,23 @@ def _build_track_point_popup_html(
         if math.isfinite(easting) and math.isfinite(northing):
             rows.append(("UTM (E / N)", f"{easting:.2f} m / {northing:.2f} m"))
     if sog_mps is not None and math.isfinite(sog_mps):
-        sog_kn = sog_mps * 1.9438444924406
+        sog_kn = sog_mps * _MPS_TO_KNOTS
         rows.append(("Speed (SOG)", f"{sog_kn:.2f} kn ({sog_mps:.2f} m/s)"))
     if cog_deg is not None and math.isfinite(cog_deg):
         rows.append(("Course (COG)", f"{cog_deg:.1f}°"))
 
-    row_html = "".join(
-        f"<tr><th>{_escape(k)}</th><td>{_escape(v)}</td></tr>" for k, v in rows
-    )
-    return (
-        f'<div class="svp-popup">'
-        f'<div class="svp-popup-header"><strong>{_escape(heading_label)}</strong></div>'
-        f'<table class="svp-popup-table">{row_html}</table>'
-        f"</div>"
+    return _render_popup_card(f"<strong>{_escape(heading_label)}</strong>", rows)
+
+
+def _valid_coords_mask(lats: np.ndarray, lons: np.ndarray) -> np.ndarray:
+    """Return a boolean mask of finite, in-range, non-null geographic coordinates."""
+    return np.asarray(
+        np.isfinite(lats)
+        & np.isfinite(lons)
+        & (np.abs(lats) <= 90.0)
+        & (np.abs(lons) <= 180.0)
+        & ~((np.abs(lats) < _ZERO_COORD_EPS) & (np.abs(lons) < _ZERO_COORD_EPS)),
+        dtype=bool,
     )
 
 
@@ -1020,13 +1088,7 @@ def _extract_valid_track_df(
 
     lats = pd.to_numeric(df["Lat"], errors="coerce").to_numpy(dtype=float)
     lons = pd.to_numeric(df["Lon"], errors="coerce").to_numpy(dtype=float)
-    valid_mask = (
-        np.isfinite(lats)
-        & np.isfinite(lons)
-        & (np.abs(lats) <= 90.0)
-        & (np.abs(lons) <= 180.0)
-        & ~((np.abs(lats) < _ZERO_COORD_EPS) & (np.abs(lons) < _ZERO_COORD_EPS))
-    )
+    valid_mask = _valid_coords_mask(lats, lons)
     dropped = int(len(df) - np.sum(valid_mask))
     if dropped > 0:
         emit_log(
@@ -1106,18 +1168,7 @@ def _extract_valid_coverage_df(
     s_lat = pd.to_numeric(df["StbdLat"], errors="coerce").to_numpy(dtype=float)
     s_lon = pd.to_numeric(df["StbdLon"], errors="coerce").to_numpy(dtype=float)
 
-    valid_mask = (
-        np.isfinite(p_lat)
-        & np.isfinite(p_lon)
-        & np.isfinite(s_lat)
-        & np.isfinite(s_lon)
-        & (np.abs(p_lat) <= 90.0)
-        & (np.abs(p_lon) <= 180.0)
-        & (np.abs(s_lat) <= 90.0)
-        & (np.abs(s_lon) <= 180.0)
-        & ~((np.abs(p_lat) < _ZERO_COORD_EPS) & (np.abs(p_lon) < _ZERO_COORD_EPS))
-        & ~((np.abs(s_lat) < _ZERO_COORD_EPS) & (np.abs(s_lon) < _ZERO_COORD_EPS))
-    )
+    valid_mask = _valid_coords_mask(p_lat, p_lon) & _valid_coords_mask(s_lat, s_lon)
     dropped = int(len(df) - np.sum(valid_mask))
     if dropped > 0:
         emit_log(
@@ -1208,9 +1259,9 @@ def _split_and_decimate_coverage_segments(
     if n > 1 and max_jump_m > 0.0:
         mid_lats = 0.5 * (p_lats + s_lats)
         mid_lons = 0.5 * (p_lons + s_lons)
-        dlat_m = np.diff(mid_lats) * 111_320.0
+        dlat_m = np.diff(mid_lats) * _METERS_PER_DEG_LAT
         cos_lat = np.cos(np.deg2rad(0.5 * (mid_lats[:-1] + mid_lats[1:])))
-        dlon_m = np.diff(mid_lons) * 111_320.0 * cos_lat
+        dlon_m = np.diff(mid_lons) * _METERS_PER_DEG_LAT * cos_lat
         step_m = np.hypot(dlat_m, dlon_m)
         jump_locs = np.where(step_m > max_jump_m)[0] + 1
         split_set.update(int(i) for i in jump_locs)
@@ -1261,28 +1312,117 @@ def _split_and_decimate_coverage_segments(
     return segments, plotted_pings
 
 
-def make_kmall_track_map_html(
+def _row_float(row: pd.Series, col: str) -> float | None:
+    """Return a finite float from ``row[col]``, or ``None`` if absent or non-finite."""
+    if col not in row.index:
+        return None
+    val = row[col]
+    try:
+        fval = float(val)
+        return fval if math.isfinite(fval) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_primary_track_markers(
+    valid_df: pd.DataFrame,
+    start_str: str,
+    end_str: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Build start/end endpoint and intermediate waypoint marker payloads for the primary track."""
+    endpoints_payload: list[dict[str, Any]] = []
+    waypoints_payload: list[dict[str, Any]] = []
+
+    first_row = valid_df.iloc[0]
+    last_row = valid_df.iloc[-1]
+    endpoints_payload.append(
+        {
+            "kind": "start",
+            "badge": "S",
+            "lat": float(first_row["Lat"]),
+            "lon": float(first_row["Lon"]),
+            "tooltip": _escape(f"Track Start — {start_str}"),
+            "popup_html": _build_track_point_popup_html(
+                "Track Start",
+                start_str,
+                float(first_row["Lat"]),
+                float(first_row["Lon"]),
+                easting=_row_float(first_row, "Easting"),
+                northing=_row_float(first_row, "Northing"),
+                sog_mps=_row_float(first_row, "SOG"),
+                cog_deg=_row_float(first_row, "COG"),
+            ),
+        }
+    )
+    if len(valid_df) > 1:
+        endpoints_payload.append(
+            {
+                "kind": "end",
+                "badge": "E",
+                "lat": float(last_row["Lat"]),
+                "lon": float(last_row["Lon"]),
+                "tooltip": _escape(f"Track End — {end_str}"),
+                "popup_html": _build_track_point_popup_html(
+                    "Track End",
+                    end_str,
+                    float(last_row["Lat"]),
+                    float(last_row["Lon"]),
+                    easting=_row_float(last_row, "Easting"),
+                    northing=_row_float(last_row, "Northing"),
+                    sog_mps=_row_float(last_row, "SOG"),
+                    cog_deg=_row_float(last_row, "COG"),
+                ),
+            }
+        )
+
+    # Up to 10 evenly spaced intermediate timestamp markers along the primary track
+    if len(valid_df) >= 6:
+        n_marks = min(10, max(2, len(valid_df) // 60))
+        wp_indices = np.linspace(1, len(valid_df) - 2, n_marks, dtype=int)
+        seen_wp: set[int] = set()
+        for wi in wp_indices:
+            idx_int = int(wi)
+            if idx_int in seen_wp:
+                continue
+            seen_wp.add(idx_int)
+            row = valid_df.iloc[idx_int]
+            ts_full = pd.Timestamp(row["Datetime"]).strftime("%Y-%m-%d %H:%M:%S UTC")
+            ts_short = pd.Timestamp(row["Datetime"]).strftime("%H:%M:%S UTC")
+            waypoints_payload.append(
+                {
+                    "lat": float(row["Lat"]),
+                    "lon": float(row["Lon"]),
+                    "tooltip": _escape(ts_short),
+                    "popup_html": _build_track_point_popup_html(
+                        f"Track Point ({ts_short})",
+                        ts_full,
+                        float(row["Lat"]),
+                        float(row["Lon"]),
+                        easting=_row_float(row, "Easting"),
+                        northing=_row_float(row, "Northing"),
+                        sog_mps=_row_float(row, "SOG"),
+                        cog_deg=_row_float(row, "COG"),
+                    ),
+                }
+            )
+
+    return endpoints_payload, waypoints_payload
+
+
+def _build_kmall_tracks_payload(
     position_series: dict[int, KmallSensorSeries],
     *,
-    svp_casts: list[KmallSvpCast] | None = None,
-    coverage_series: dict[int, KmallCoverageSeries] | None = None,
-    title: str = "KMALL Vessel Navigation Track",
-    system_model: str = "",
-    source_name: str = "",
-    files_scanned: int = 1,
-    max_points_per_track: int = _DEFAULT_MAX_TRACK_POINTS,
-    max_points_per_coverage: int = _DEFAULT_MAX_COVERAGE_POINTS,
-    gap_break_sec: float = _DEFAULT_GAP_BREAK_SEC,
+    max_points_per_track: int,
+    gap_break_sec: float,
     log: LogCallback | None = None,
-) -> tuple[str | None, int]:
-    """Build a standalone Leaflet HTML map of KMALL tracks, optional MBES coverage, and SVPs.
-
-    Returns:
-        Tuple of ``(html_content_or_None, plotted_layer_count)`` where
-        ``plotted_layer_count`` is the number of plotted position tracks (or plotted
-        RX coverage layers when ``position_series`` is empty). Returns ``None`` when
-        neither position nor coverage contains valid non-null coordinates.
-    """
+) -> tuple[
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    float | None,
+    int,
+]:
+    """Build KMALL position track, endpoint, and waypoint JSON payloads."""
     ordered_series = sorted(
         position_series.values(),
         key=lambda s: (0 if s.is_active else 1, s.sensor_id),
@@ -1320,15 +1460,15 @@ def make_kmall_track_map_html(
             0.0,
             (pd.Timestamp(end_dt) - pd.Timestamp(start_dt)).total_seconds(),
         )
-        dist_nm = dist_km / 1.852
+        dist_nm = dist_km / _KM_PER_NM
 
         sog_str: str | None = None
         if "SOG" in valid_df.columns:
             sog_vals = pd.to_numeric(valid_df["SOG"], errors="coerce").dropna()
             sog_vals = sog_vals[np.isfinite(sog_vals) & (sog_vals >= 0.0)]
             if not sog_vals.empty:
-                mean_kn = float(sog_vals.mean()) * 1.9438444924406
-                max_kn = float(sog_vals.max()) * 1.9438444924406
+                mean_kn = float(sog_vals.mean()) * _MPS_TO_KNOTS
+                max_kn = float(sog_vals.max()) * _MPS_TO_KNOTS
                 sog_str = f"mean {mean_kn:.2f} kn / max {max_kn:.2f} kn"
 
         popup_rows: list[tuple[str, str]] = [
@@ -1336,7 +1476,7 @@ def make_kmall_track_map_html(
             ("Role", role_label),
             ("Start", start_str),
             ("End", end_str),
-            ("Duration", _format_duration(duration_sec)),
+            ("Duration", format_duration_seconds(duration_sec)),
             ("Track Length", f"{dist_km:.2f} km ({dist_nm:.2f} NM)"),
             ("Segments", str(len(segments))),
             ("Epochs", f"{len(valid_df):,} ({plotted_pts:,} plotted)"),
@@ -1344,15 +1484,9 @@ def make_kmall_track_map_html(
         if sog_str:
             popup_rows.append(("Speed (SOG)", sog_str))
 
-        popup_html = (
-            f'<div class="svp-popup">'
-            f'<div class="svp-popup-header"><strong>{_escape(layer_name)}</strong></div>'
-            f'<table class="svp-popup-table">'
-            + "".join(
-                f"<tr><th>{_escape(k)}</th><td>{_escape(v)}</td></tr>"
-                for k, v in popup_rows
-            )
-            + "</table></div>"
+        popup_html = _render_popup_card(
+            f"<strong>{_escape(layer_name)}</strong>",
+            popup_rows,
         )
 
         tracks_payload.append(
@@ -1370,220 +1504,151 @@ def make_kmall_track_map_html(
         if is_primary_track:
             primary_summary_dist_km = dist_km
             primary_summary_epochs = len(valid_df)
-
-            def _row_float(row: pd.Series, col: str) -> float | None:
-                if col not in row.index:
-                    return None
-                val = row[col]
-                try:
-                    fval = float(val)
-                    return fval if math.isfinite(fval) else None
-                except (TypeError, ValueError):
-                    return None
-
-            first_row = valid_df.iloc[0]
-            last_row = valid_df.iloc[-1]
-            endpoints_payload.append(
-                {
-                    "kind": "start",
-                    "badge": "S",
-                    "lat": float(first_row["Lat"]),
-                    "lon": float(first_row["Lon"]),
-                    "tooltip": _escape(f"Track Start — {start_str}"),
-                    "popup_html": _build_track_point_popup_html(
-                        "Track Start",
-                        start_str,
-                        float(first_row["Lat"]),
-                        float(first_row["Lon"]),
-                        easting=_row_float(first_row, "Easting"),
-                        northing=_row_float(first_row, "Northing"),
-                        sog_mps=_row_float(first_row, "SOG"),
-                        cog_deg=_row_float(first_row, "COG"),
-                    ),
-                }
+            endpoints_payload, waypoints_payload = _build_primary_track_markers(
+                valid_df, start_str, end_str
             )
-            if len(valid_df) > 1:
-                endpoints_payload.append(
-                    {
-                        "kind": "end",
-                        "badge": "E",
-                        "lat": float(last_row["Lat"]),
-                        "lon": float(last_row["Lon"]),
-                        "tooltip": _escape(f"Track End — {end_str}"),
-                        "popup_html": _build_track_point_popup_html(
-                            "Track End",
-                            end_str,
-                            float(last_row["Lat"]),
-                            float(last_row["Lon"]),
-                            easting=_row_float(last_row, "Easting"),
-                            northing=_row_float(last_row, "Northing"),
-                            sog_mps=_row_float(last_row, "SOG"),
-                            cog_deg=_row_float(last_row, "COG"),
-                        ),
-                    }
-                )
 
-            # Up to 10 evenly spaced intermediate timestamp markers along the primary track
-            if len(valid_df) >= 6:
-                n_marks = min(10, max(2, len(valid_df) // 60))
-                wp_indices = np.linspace(1, len(valid_df) - 2, n_marks, dtype=int)
-                seen_wp: set[int] = set()
-                for wi in wp_indices:
-                    idx_int = int(wi)
-                    if idx_int in seen_wp:
-                        continue
-                    seen_wp.add(idx_int)
-                    row = valid_df.iloc[idx_int]
-                    ts_full = pd.Timestamp(row["Datetime"]).strftime(
-                        "%Y-%m-%d %H:%M:%S UTC"
-                    )
-                    ts_short = pd.Timestamp(row["Datetime"]).strftime("%H:%M:%S UTC")
-                    waypoints_payload.append(
-                        {
-                            "lat": float(row["Lat"]),
-                            "lon": float(row["Lon"]),
-                            "tooltip": _escape(ts_short),
-                            "popup_html": _build_track_point_popup_html(
-                                f"Track Point ({ts_short})",
-                                ts_full,
-                                float(row["Lat"]),
-                                float(row["Lon"]),
-                                easting=_row_float(row, "Easting"),
-                                northing=_row_float(row, "Northing"),
-                                sog_mps=_row_float(row, "SOG"),
-                                cog_deg=_row_float(row, "COG"),
-                            ),
-                        }
-                    )
+    return (
+        tracks_payload,
+        endpoints_payload,
+        waypoints_payload,
+        primary_summary_dist_km,
+        primary_summary_epochs,
+    )
+
+
+def _build_kmall_coverages_payload(
+    coverage_series: dict[int, KmallCoverageSeries] | None,
+    *,
+    max_points_per_coverage: int,
+    gap_break_sec: float,
+    log: LogCallback | None = None,
+) -> list[dict[str, Any]]:
+    """Build KMALL MBES coverage overlay JSON payloads."""
+    if not coverage_series:
+        return []
+
+    from fgmg_survey_toolkit.core.readers.kmall import (
+        KmallCoverageSeries as _KmallCoverageSeries,
+    )
+    from fgmg_survey_toolkit.core.readers.kmall import (
+        build_combined_coverage_series,
+        compute_kmall_coverage_stats,
+    )
+
+    ordered_cov = sorted(coverage_series.values(), key=lambda c: c.rx_id)
+    combined_cov = build_combined_coverage_series(coverage_series)
+    cov_entries: list[tuple[KmallCoverageSeries, bool]] = []
+    if combined_cov is not None:
+        cov_entries.append((combined_cov, True))
+        cov_entries.extend((cov, False) for cov in ordered_cov)
+    else:
+        cov_entries.extend((cov, True) for cov in ordered_cov)
 
     coverages_payload: list[dict[str, Any]] = []
-    if coverage_series:
-        from fgmg_survey_toolkit.core.readers.kmall import (
-            KmallCoverageSeries as _KmallCoverageSeries,
+    for cov_idx, (cov, visible_default) in enumerate(cov_entries):
+        valid_cov_df = _extract_valid_coverage_df(cov, log=log)
+        if valid_cov_df.empty:
+            continue
+        cov_segments, cov_plotted_pts = _split_and_decimate_coverage_segments(
+            valid_cov_df,
+            max_points=max_points_per_coverage,
+            gap_break_sec=gap_break_sec,
         )
-        from fgmg_survey_toolkit.core.readers.kmall import (
-            build_combined_coverage_series,
-            compute_kmall_coverage_stats,
+        if not cov_segments:
+            continue
+        cov_color = _COVERAGE_COLORS[cov_idx % len(_COVERAGE_COLORS)]
+        cov_layer_name = f"MBES Coverage — {cov.label}"
+        cov_stats = compute_kmall_coverage_stats(
+            _KmallCoverageSeries(
+                rx_id=cov.rx_id,
+                label=cov.label,
+                data=valid_cov_df,
+                serial_number=cov.serial_number,
+            )
         )
-
-        ordered_cov = sorted(coverage_series.values(), key=lambda c: c.rx_id)
-        combined_cov = build_combined_coverage_series(coverage_series)
-        cov_entries: list[tuple[KmallCoverageSeries, bool]] = []
-        if combined_cov is not None:
-            cov_entries.append((combined_cov, True))
-            cov_entries.extend((cov, False) for cov in ordered_cov)
+        if cov.rx_id < 0:
+            rx_desc = cov.label
         else:
-            cov_entries.extend((cov, True) for cov in ordered_cov)
+            sn_suffix = f", S/N {cov.serial_number}" if cov.serial_number else ""
+            rx_desc = f"{cov.label} (ID {cov.rx_id}{sn_suffix})"
+        cov_rows: list[tuple[str, str]] = [
+            ("RX Transducer", rx_desc),
+            (
+                "Ping Cycles",
+                f"{len(valid_cov_df):,} ({cov_plotted_pts:,} plotted)",
+            ),
+            ("Segments", str(len(cov_segments))),
+        ]
+        if cov_stats is not None:
+            cov_rows.extend(
+                [
+                    (
+                        "Swath Width",
+                        f"median {cov_stats.median_width_m:.1f} m · "
+                        f"mean {cov_stats.mean_width_m:.1f} m "
+                        f"(P5–P95: {cov_stats.p05_width_m:.1f} – {cov_stats.p95_width_m:.1f} m)",
+                    ),
+                    (
+                        "Port Extent (re RP)",
+                        f"mean {cov_stats.mean_port_reach_m:.1f} m "
+                        f"(max {cov_stats.max_port_reach_m:.1f} m)",
+                    ),
+                    (
+                        "Stbd Extent (re RP)",
+                        f"mean {cov_stats.mean_stbd_reach_m:.1f} m "
+                        f"(max {cov_stats.max_stbd_reach_m:.1f} m)",
+                    ),
+                    (
+                        "Water Depth",
+                        f"median {cov_stats.median_depth_m:.1f} m · "
+                        f"mean {cov_stats.mean_depth_m:.1f} m "
+                        f"({cov_stats.min_depth_m:.1f} – {cov_stats.max_depth_m:.1f} m)",
+                    ),
+                ]
+            )
+            if cov_stats.coverage_ratio is not None:
+                cov_rows.append(
+                    ("Coverage Ratio", f"{cov_stats.coverage_ratio:.2f} × depth")
+                )
+        if "Datetime" in valid_cov_df.columns and not valid_cov_df.empty:
+            c_start = pd.Timestamp(valid_cov_df["Datetime"].iloc[0]).strftime(
+                "%Y-%m-%d %H:%M:%S UTC"
+            )
+            c_end = pd.Timestamp(valid_cov_df["Datetime"].iloc[-1]).strftime(
+                "%Y-%m-%d %H:%M:%S UTC"
+            )
+            cov_rows.append(("Start", c_start))
+            cov_rows.append(("End", c_end))
 
-        for cov_idx, (cov, visible_default) in enumerate(cov_entries):
-            valid_cov_df = _extract_valid_coverage_df(cov, log=log)
-            if valid_cov_df.empty:
-                continue
-            cov_segments, cov_plotted_pts = _split_and_decimate_coverage_segments(
-                valid_cov_df,
-                max_points=max_points_per_coverage,
-                gap_break_sec=gap_break_sec,
-            )
-            if not cov_segments:
-                continue
-            cov_color = _COVERAGE_COLORS[cov_idx % len(_COVERAGE_COLORS)]
-            cov_layer_name = f"MBES Coverage — {cov.label}"
-            cov_stats = compute_kmall_coverage_stats(
-                _KmallCoverageSeries(
-                    rx_id=cov.rx_id,
-                    label=cov.label,
-                    data=valid_cov_df,
-                    serial_number=cov.serial_number,
-                )
-            )
-            if cov.rx_id < 0:
-                rx_desc = cov.label
-            else:
-                sn_suffix = f", S/N {cov.serial_number}" if cov.serial_number else ""
-                rx_desc = f"{cov.label} (ID {cov.rx_id}{sn_suffix})"
-            cov_rows: list[tuple[str, str]] = [
-                ("RX Transducer", rx_desc),
-                (
-                    "Ping Cycles",
-                    f"{len(valid_cov_df):,} ({cov_plotted_pts:,} plotted)",
-                ),
-                ("Segments", str(len(cov_segments))),
-            ]
-            if cov_stats is not None:
-                cov_rows.extend(
-                    [
-                        (
-                            "Swath Width",
-                            f"median {cov_stats.median_width_m:.1f} m · "
-                            f"mean {cov_stats.mean_width_m:.1f} m "
-                            f"(P5–P95: {cov_stats.p05_width_m:.1f} – {cov_stats.p95_width_m:.1f} m)",
-                        ),
-                        (
-                            "Port Extent (re RP)",
-                            f"mean {cov_stats.mean_port_reach_m:.1f} m "
-                            f"(max {cov_stats.max_port_reach_m:.1f} m)",
-                        ),
-                        (
-                            "Stbd Extent (re RP)",
-                            f"mean {cov_stats.mean_stbd_reach_m:.1f} m "
-                            f"(max {cov_stats.max_stbd_reach_m:.1f} m)",
-                        ),
-                        (
-                            "Water Depth",
-                            f"median {cov_stats.median_depth_m:.1f} m · "
-                            f"mean {cov_stats.mean_depth_m:.1f} m "
-                            f"({cov_stats.min_depth_m:.1f} – {cov_stats.max_depth_m:.1f} m)",
-                        ),
-                    ]
-                )
-                if cov_stats.coverage_ratio is not None:
-                    cov_rows.append(
-                        ("Coverage Ratio", f"{cov_stats.coverage_ratio:.2f} × depth")
-                    )
-            if "Datetime" in valid_cov_df.columns and not valid_cov_df.empty:
-                c_start = pd.Timestamp(valid_cov_df["Datetime"].iloc[0]).strftime(
-                    "%Y-%m-%d %H:%M:%S UTC"
-                )
-                c_end = pd.Timestamp(valid_cov_df["Datetime"].iloc[-1]).strftime(
-                    "%Y-%m-%d %H:%M:%S UTC"
-                )
-                cov_rows.append(("Start", c_start))
-                cov_rows.append(("End", c_end))
-
-            cov_popup_html = (
-                f'<div class="svp-popup">'
-                f'<div class="svp-popup-header">'
-                f'<span class="cov-swatch" style="background:{cov_color};"></span>'
-                f"<strong>{_escape(cov_layer_name)}</strong></div>"
-                f'<table class="svp-popup-table">'
-                + "".join(
-                    f"<tr><th>{_escape(k)}</th><td>{_escape(v)}</td></tr>"
-                    for k, v in cov_rows
-                )
-                + "</table></div>"
-            )
-            coverages_payload.append(
-                {
-                    "rx_id": cov.rx_id,
-                    "label": cov.label,
-                    "name": cov_layer_name,
-                    "color": cov_color,
-                    "visible_by_default": visible_default,
-                    "port_tooltip": _escape(f"{cov.label} — Port Limit"),
-                    "stbd_tooltip": _escape(f"{cov.label} — Starboard Limit"),
-                    "segments": cov_segments,
-                    "popup_html": cov_popup_html,
-                }
-            )
-
-    if not tracks_payload and not coverages_payload:
-        emit_log(
-            log,
-            "warning",
-            "Track map: no KMALL position or coverage data has valid non-null coordinates; skipping map HTML.",
+        cov_popup_html = _render_popup_card(
+            f'<span class="cov-swatch" style="background:{cov_color};"></span>'
+            f"<strong>{_escape(cov_layer_name)}</strong>",
+            cov_rows,
         )
-        return None, 0
+        coverages_payload.append(
+            {
+                "rx_id": cov.rx_id,
+                "label": cov.label,
+                "name": cov_layer_name,
+                "color": cov_color,
+                "visible_by_default": visible_default,
+                "port_tooltip": _escape(f"{cov.label} — Port Limit"),
+                "stbd_tooltip": _escape(f"{cov.label} — Starboard Limit"),
+                "segments": cov_segments,
+                "popup_html": cov_popup_html,
+            }
+        )
 
+    return coverages_payload
+
+
+def _build_kmall_svp_markers_payload(
+    svp_casts: list[KmallSvpCast] | None,
+    *,
+    log: LogCallback | None = None,
+) -> list[dict[str, Any]]:
+    """Build KMALL embedded #SVP cast marker JSON payloads."""
     svp_markers_payload: list[dict[str, Any]] = []
     for cast_idx, cast in enumerate(svp_casts or [], start=1):
         ok, reason = validate_map_coordinate(cast.lat, cast.lon)
@@ -1619,27 +1684,20 @@ def make_kmall_track_map_html(
                 "popup_html": build_svp_marker_popup_html(profile),
             }
         )
+    return svp_markers_payload
 
-    subtitle_parts: list[str] = []
-    if system_model:
-        subtitle_parts.append(system_model)
-    if source_name:
-        subtitle_parts.append(f"Source: {source_name}")
-    subtitle_parts.append(f"{files_scanned} file(s)")
-    if tracks_payload:
-        subtitle_parts.append(f"{len(tracks_payload)} position sensor(s)")
-    if primary_summary_dist_km is not None:
-        subtitle_parts.append(
-            f"{primary_summary_dist_km:.2f} km ({primary_summary_dist_km / 1.852:.2f} NM, "
-            f"{primary_summary_epochs:,} epochs)"
-        )
-    if coverages_payload:
-        rx_cov_count = sum(1 for c in coverages_payload if c["rx_id"] >= 0)
-        subtitle_parts.append(f"{rx_cov_count} MBES RX coverage(s)")
-    if svp_markers_payload:
-        subtitle_parts.append(f"{len(svp_markers_payload)} SVP cast(s)")
-    subtitle_text = " · ".join(subtitle_parts)
 
+def _render_kmall_track_map_document(
+    *,
+    title: str,
+    subtitle: str,
+    tracks_payload: list[dict[str, Any]],
+    coverages_payload: list[dict[str, Any]],
+    endpoints_payload: list[dict[str, Any]],
+    waypoints_payload: list[dict[str, Any]],
+    svp_markers_payload: list[dict[str, Any]],
+) -> str:
+    """Render the standalone Leaflet HTML document for KMALL tracks, coverage, and SVPs."""
     payload_json = _safe_json_for_script(
         {
             "tracks": tracks_payload,
@@ -1649,51 +1707,13 @@ def make_kmall_track_map_html(
             "svp_casts": svp_markers_payload,
         }
     )
-
-    safe_title = _escape(title)
-    safe_subtitle = _escape(subtitle_text)
     fit_btn_label = "Fit Track" if tracks_payload else "Fit Coverage"
-    base_css = _base_map_css()
-    base_layers_js = _base_map_layers_js()
-
-    html_doc = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{safe_title}</title>
-  <link rel="stylesheet" href="{LEAFLET_CSS_URL}" integrity="{LEAFLET_CSS_INTEGRITY}" crossorigin="" />
-  <style>
-{base_css}
-  </style>
-</head>
-<body>
-  <div id="map"></div>
-  <div class="map-banner" id="map-banner">
-    <h1>{safe_title}</h1>
-    <p>{safe_subtitle}</p>
-    <div class="map-toolbar">
-      <button type="button" class="map-btn" id="btn-fit-track">{fit_btn_label}</button>
-      <button type="button" class="map-btn" id="btn-go-start">Start</button>
-      <button type="button" class="map-btn" id="btn-go-end">End</button>
-    </div>
-  </div>
-
-  <script src="{LEAFLET_JS_URL}" integrity="{LEAFLET_JS_INTEGRITY}" crossorigin=""></script>
-  <script>
-    (function () {{
-      const DATA = {payload_json};
-
-      if (typeof L === "undefined") {{
-        document.getElementById("map").innerHTML =
-          '<div class="offline-warning"><strong>Leaflet could not be loaded.</strong>' +
-          '<p>Internet access is required to load Leaflet and map tiles from CDN.</p></div>';
-        return;
-      }}
-
-{base_layers_js}
-
-      const firstPt =
+    toolbar_html = (
+        f'      <button type="button" class="map-btn" id="btn-fit-track">{fit_btn_label}</button>\n'
+        '      <button type="button" class="map-btn" id="btn-go-start">Start</button>\n'
+        '      <button type="button" class="map-btn" id="btn-go-end">End</button>'
+    )
+    map_script_body = f"""      const firstPt =
         DATA.tracks.length > 0
           ? DATA.tracks[0].segments[0][0]
           : DATA.coverages[0].segments[0].port[0];
@@ -1796,26 +1816,13 @@ def make_kmall_track_map_html(
         const endpointsGroup = L.layerGroup().addTo(map);
         DATA.endpoints.forEach(function (ep) {{
           const cls = ep.kind === "start" ? "track-start-badge" : "track-end-badge";
-          const icon = L.divIcon({{
-            className: "svp-marker-icon",
-            html: '<div class="track-endpoint-badge ' + cls + '"></div>',
-            iconSize: [24, 24],
-            iconAnchor: [12, 12],
-            popupAnchor: [0, -12]
-          }});
-          const marker = L.marker([ep.lat, ep.lon], {{ icon: icon }}).addTo(endpointsGroup);
-          const el = marker.getElement();
-          if (el) {{
-            const badge = el.querySelector(".track-endpoint-badge");
-            if (badge) badge.textContent = ep.badge;
-          }}
-          marker.on("add", function () {{
-            const el2 = marker.getElement();
-            if (el2) {{
-              const badge2 = el2.querySelector(".track-endpoint-badge");
-              if (badge2) badge2.textContent = ep.badge;
-            }}
-          }});
+          const marker = addBadgeMarker(
+            [ep.lat, ep.lon],
+            endpointsGroup,
+            "track-endpoint-badge " + cls,
+            ep.badge,
+            24
+          );
           marker.bindTooltip(ep.tooltip, {{ direction: "top", offset: [0, -12] }});
           marker.bindPopup(ep.popup_html, {{ maxWidth: 340, minWidth: 260 }});
           if (ep.kind === "start") startMarker = marker;
@@ -1843,27 +1850,12 @@ def make_kmall_track_map_html(
       if (DATA.svp_casts.length > 0) {{
         const svpGroup = L.layerGroup().addTo(map);
         DATA.svp_casts.forEach(function (cast) {{
-          const badgeWidth = Math.max(24, 12 + String(cast.label).length * 7);
-          const icon = L.divIcon({{
-            className: "svp-marker-icon",
-            html: '<div class="svp-marker-badge"></div>',
-            iconSize: [badgeWidth, 24],
-            iconAnchor: [badgeWidth / 2, 12],
-            popupAnchor: [0, -12]
-          }});
-          const marker = L.marker([cast.lat, cast.lon], {{ icon: icon }}).addTo(svpGroup);
-          const el = marker.getElement();
-          if (el) {{
-            const badge = el.querySelector(".svp-marker-badge");
-            if (badge) badge.textContent = cast.label;
-          }}
-          marker.on("add", function () {{
-            const el2 = marker.getElement();
-            if (el2) {{
-              const badge2 = el2.querySelector(".svp-marker-badge");
-              if (badge2) badge2.textContent = cast.label;
-            }}
-          }});
+          const marker = addBadgeMarker(
+            [cast.lat, cast.lon],
+            svpGroup,
+            "svp-marker-badge",
+            cast.label
+          );
           marker.bindTooltip(cast.tooltip, {{ direction: "top", offset: [0, -12] }});
           marker.bindPopup(cast.popup_html, {{ maxWidth: 340, minWidth: 270 }});
           allBounds.extend([cast.lat, cast.lon]);
@@ -1906,12 +1898,97 @@ def make_kmall_track_map_html(
         }});
       }} else {{
         btnEnd.style.display = "none";
-      }}
-    }})();
-  </script>
-</body>
-</html>
-"""
+      }}"""
+    return _render_leaflet_map_shell(
+        title=title,
+        subtitle=subtitle,
+        toolbar_html=toolbar_html,
+        data_const_name="DATA",
+        data_json=payload_json,
+        map_script_body=map_script_body,
+    )
+
+
+def make_kmall_track_map_html(
+    position_series: dict[int, KmallSensorSeries],
+    *,
+    svp_casts: list[KmallSvpCast] | None = None,
+    coverage_series: dict[int, KmallCoverageSeries] | None = None,
+    title: str = "KMALL Vessel Navigation Track",
+    system_model: str = "",
+    source_name: str = "",
+    files_scanned: int = 1,
+    max_points_per_track: int = _DEFAULT_MAX_TRACK_POINTS,
+    max_points_per_coverage: int = _DEFAULT_MAX_COVERAGE_POINTS,
+    gap_break_sec: float = _DEFAULT_GAP_BREAK_SEC,
+    log: LogCallback | None = None,
+) -> tuple[str | None, int]:
+    """Build a standalone Leaflet HTML map of KMALL tracks, optional MBES coverage, and SVPs.
+
+    Returns:
+        Tuple of ``(html_content_or_None, plotted_layer_count)`` where
+        ``plotted_layer_count`` is the number of plotted position tracks (or plotted
+        RX coverage layers when ``position_series`` is empty). Returns ``None`` when
+        neither position nor coverage contains valid non-null coordinates.
+    """
+    (
+        tracks_payload,
+        endpoints_payload,
+        waypoints_payload,
+        primary_summary_dist_km,
+        primary_summary_epochs,
+    ) = _build_kmall_tracks_payload(
+        position_series,
+        max_points_per_track=max_points_per_track,
+        gap_break_sec=gap_break_sec,
+        log=log,
+    )
+    coverages_payload = _build_kmall_coverages_payload(
+        coverage_series,
+        max_points_per_coverage=max_points_per_coverage,
+        gap_break_sec=gap_break_sec,
+        log=log,
+    )
+
+    if not tracks_payload and not coverages_payload:
+        emit_log(
+            log,
+            "warning",
+            "Track map: no KMALL position or coverage data has valid non-null coordinates; skipping map HTML.",
+        )
+        return None, 0
+
+    svp_markers_payload = _build_kmall_svp_markers_payload(svp_casts, log=log)
+
+    subtitle_parts: list[str] = []
+    if system_model:
+        subtitle_parts.append(system_model)
+    if source_name:
+        subtitle_parts.append(f"Source: {source_name}")
+    subtitle_parts.append(f"{files_scanned} file(s)")
+    if tracks_payload:
+        subtitle_parts.append(f"{len(tracks_payload)} position sensor(s)")
+    if primary_summary_dist_km is not None:
+        subtitle_parts.append(
+            f"{primary_summary_dist_km:.2f} km ({primary_summary_dist_km / _KM_PER_NM:.2f} NM, "
+            f"{primary_summary_epochs:,} epochs)"
+        )
+    if coverages_payload:
+        rx_cov_count = sum(1 for c in coverages_payload if c["rx_id"] >= 0)
+        subtitle_parts.append(f"{rx_cov_count} MBES RX coverage(s)")
+    if svp_markers_payload:
+        subtitle_parts.append(f"{len(svp_markers_payload)} SVP cast(s)")
+    subtitle_text = " · ".join(subtitle_parts)
+
+    html_doc = _render_kmall_track_map_document(
+        title=title,
+        subtitle=subtitle_text,
+        tracks_payload=tracks_payload,
+        coverages_payload=coverages_payload,
+        endpoints_payload=endpoints_payload,
+        waypoints_payload=waypoints_payload,
+        svp_markers_payload=svp_markers_payload,
+    )
     plotted_count = len(tracks_payload) if tracks_payload else len(coverages_payload)
     return html_doc, plotted_count
 

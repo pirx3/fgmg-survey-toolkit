@@ -6,10 +6,11 @@ import re
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
+from typing import Protocol
 
 import pandas as pd
 
-from fgmg_survey_toolkit.core.models import LogCallback, SvpProfile, SvpStats
+from fgmg_survey_toolkit.core.models import LogCallback, SvpProfile, SvpStats, emit_log
 
 SUPPORTED_SVP_EXTENSIONS: frozenset[str] = frozenset(
     {".unb", ".asvp", ".s01", ".m1", ".kmall", ".all"}
@@ -21,11 +22,6 @@ _ASVP_HEADER_RE = re.compile(
     r"([-+]?\d+(?:\.\d+)?)\s+([-+]?\d+(?:\.\d+)?)"
 )
 _PROBE_TYPE_RE = re.compile(r"(?i)[A-Z\d]+(?:-[A-Z\d]+)+")
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
 
 
 def discover_svp_files(input_path: Path) -> list[Path]:
@@ -179,6 +175,44 @@ def compute_svp_stats(
     )
 
 
+def _finalize_svp_profile(
+    path: Path,
+    df: pd.DataFrame,
+    *,
+    remove_zero_depth: bool,
+    max_depth: float | None,
+    date_str: str | None,
+    time_str: str | None,
+    lat: float | None,
+    lon: float | None,
+    probe_type: str | None = None,
+    vessel_name: str = "",
+    project_name: str = "",
+    client_name: str = "",
+    empty_error: str | None = None,
+) -> SvpProfile:
+    filtered = _filter_depth(
+        df, remove_zero_depth=remove_zero_depth, max_depth=max_depth
+    )
+    if filtered.empty:
+        raise ValueError(
+            empty_error or f"No valid samples remain after filtering in {path.name}"
+        )
+    stats = compute_svp_stats(
+        filtered,
+        filename=path.name,
+        date_str=date_str,
+        time_str=time_str,
+        lat=lat,
+        lon=lon,
+        probe_type=probe_type,
+        vessel_name=vessel_name,
+        project_name=project_name,
+        client_name=client_name,
+    )
+    return SvpProfile(source_path=path, data=filtered, stats=stats)
+
+
 def read_unb_file(
     path: Path,
     *,
@@ -211,7 +245,9 @@ def read_unb_file(
                     lat = float(tokens[0])
                     lon = float(tokens[1])
                 except ValueError:
-                    _emit(log, "warning", f"{path.name}: could not parse lat/lon line")
+                    emit_log(
+                        log, "warning", f"{path.name}: could not parse lat/lon line"
+                    )
         elif "date and time of observation" in lower:
             tokens = stripped.split()
             if len(tokens) >= 3:
@@ -222,7 +258,7 @@ def read_unb_file(
                     date_str = dt.strftime("%d/%m/%Y")
                     time_str = dt.strftime("%H:%M")
                 except ValueError:
-                    _emit(
+                    emit_log(
                         log, "warning", f"{path.name}: could not parse observation date"
                     )
 
@@ -256,14 +292,11 @@ def read_unb_file(
         col_map["Salinity"] = pd.to_numeric(df_raw.iloc[:, 4], errors="coerce")
 
     df = pd.DataFrame(col_map).dropna(subset=["Depth", "SV"])
-    df = _filter_depth(df, remove_zero_depth=remove_zero_depth, max_depth=max_depth)
-
-    if df.empty:
-        raise ValueError(f"No valid samples remain after filtering in {path.name}")
-
-    stats = compute_svp_stats(
+    return _finalize_svp_profile(
+        path,
         df,
-        filename=path.name,
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
         date_str=date_str,
         time_str=time_str,
         lat=lat,
@@ -272,7 +305,6 @@ def read_unb_file(
         project_name=project_name,
         client_name=client_name,
     )
-    return SvpProfile(source_path=path, data=df, stats=stats)
 
 
 def read_asvp_file(
@@ -319,14 +351,11 @@ def read_asvp_file(
         engine="python",
     )
     df = df_raw.apply(pd.to_numeric, errors="coerce").dropna()
-    df = _filter_depth(df, remove_zero_depth=remove_zero_depth, max_depth=max_depth)
-
-    if df.empty:
-        raise ValueError(f"No valid samples remain after filtering in {path.name}")
-
-    stats = compute_svp_stats(
+    return _finalize_svp_profile(
+        path,
         df,
-        filename=path.name,
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
         date_str=date_str,
         time_str=time_str,
         lat=lat,
@@ -335,7 +364,92 @@ def read_asvp_file(
         project_name=project_name,
         client_name=client_name,
     )
-    return SvpProfile(source_path=path, data=df, stats=stats)
+
+
+def _parse_s01_metadata(
+    header_fields: list[str],
+    footer_fields: list[str],
+    filename: str,
+    log: LogCallback | None,
+) -> tuple[str | None, str | None, float | None, float | None, str | None]:
+    date_str: str | None = None
+    time_str: str | None = None
+    if len(header_fields) >= 7:
+        try:
+            hhmmss = header_fields[3].strip().zfill(6)
+            dt = datetime(
+                int(header_fields[6]),
+                int(header_fields[5]),
+                int(header_fields[4]),
+                int(hhmmss[0:2]),
+                int(hhmmss[2:4]),
+                int(hhmmss[4:6]),
+            )
+            date_str = dt.strftime("%d/%m/%Y")
+            time_str = dt.strftime("%H:%M")
+        except (ValueError, IndexError):
+            emit_log(
+                log, "warning", f"{filename}: could not parse S01 header timestamp"
+            )
+
+    lat: float | None = None
+    lon: float | None = None
+    if len(footer_fields) >= 4:
+        try:
+            lat = _parse_nmea_ddm(footer_fields[0], footer_fields[1], deg_digits=2)
+            lon = _parse_nmea_ddm(footer_fields[2], footer_fields[3], deg_digits=3)
+        except (ValueError, IndexError):
+            emit_log(
+                log, "warning", f"{filename}: could not parse S01 footer coordinates"
+            )
+
+    probe_type: str | None = None
+    raw_sensor = next((f for f in reversed(footer_fields) if f.strip()), "")
+    if raw_sensor:
+        sensor_clean = raw_sensor.split("*")[0].rstrip("\\").strip()
+        if sensor_clean:
+            probe_type = sensor_clean
+
+    return date_str, time_str, lat, lon, probe_type
+
+
+def _parse_s01_rows(
+    header_fields: list[str],
+    body_lines: list[str],
+) -> list[tuple[float, float, float | None, float | None]]:
+    rows: list[tuple[float, float, float | None, float | None]] = []
+    # Include the inline sample carried on line 0 if present (indices 7..10)
+    if len(header_fields) >= 9:
+        try:
+            d0 = float(header_fields[7])
+            sv0 = float(header_fields[8])
+            t0 = (
+                float(header_fields[9])
+                if len(header_fields) > 9 and header_fields[9]
+                else None
+            )
+            s0 = (
+                float(header_fields[10])
+                if len(header_fields) > 10 and header_fields[10]
+                else None
+            )
+            rows.append((d0, sv0, t0, s0))
+        except ValueError:
+            pass
+
+    for line in body_lines:
+        parts = [p.strip() for p in line.split(",") if p.strip() != ""]
+        if len(parts) < 2:
+            continue
+        try:
+            depth = float(parts[0])
+            sv = float(parts[1])
+            temp = float(parts[2]) if len(parts) >= 3 else None
+            sal = float(parts[3]) if len(parts) >= 4 else None
+            rows.append((depth, sv, temp, sal))
+        except ValueError:
+            continue
+    return rows
 
 
 def read_s01_file(
@@ -361,89 +475,22 @@ def read_s01_file(
 
     header_fields = raw_lines[0].split(",")
     footer_fields = raw_lines[-1].split(",")
-
-    date_str: str | None = None
-    time_str: str | None = None
-    if len(header_fields) >= 7:
-        try:
-            hhmmss = header_fields[3].strip().zfill(6)
-            dt = datetime(
-                int(header_fields[6]),
-                int(header_fields[5]),
-                int(header_fields[4]),
-                int(hhmmss[0:2]),
-                int(hhmmss[2:4]),
-                int(hhmmss[4:6]),
-            )
-            date_str = dt.strftime("%d/%m/%Y")
-            time_str = dt.strftime("%H:%M")
-        except (ValueError, IndexError):
-            _emit(log, "warning", f"{path.name}: could not parse S01 header timestamp")
-
-    lat: float | None = None
-    lon: float | None = None
-    if len(footer_fields) >= 4:
-        try:
-            lat = _parse_nmea_ddm(footer_fields[0], footer_fields[1], deg_digits=2)
-            lon = _parse_nmea_ddm(footer_fields[2], footer_fields[3], deg_digits=3)
-        except (ValueError, IndexError):
-            _emit(
-                log, "warning", f"{path.name}: could not parse S01 footer coordinates"
-            )
-
-    probe_type: str | None = None
-    raw_sensor = next((f for f in reversed(footer_fields) if f.strip()), "")
-    if raw_sensor:
-        sensor_clean = raw_sensor.split("*")[0].rstrip("\\").strip()
-        if sensor_clean:
-            probe_type = sensor_clean
-
-    rows: list[tuple[float, float, float | None, float | None]] = []
-    # Include the inline sample carried on line 0 if present (indices 7..10)
-    if len(header_fields) >= 9:
-        try:
-            d0 = float(header_fields[7])
-            sv0 = float(header_fields[8])
-            t0 = (
-                float(header_fields[9])
-                if len(header_fields) > 9 and header_fields[9]
-                else None
-            )
-            s0 = (
-                float(header_fields[10])
-                if len(header_fields) > 10 and header_fields[10]
-                else None
-            )
-            rows.append((d0, sv0, t0, s0))
-        except ValueError:
-            pass
-
-    for line in raw_lines[1:-1]:
-        parts = [p.strip() for p in line.split(",") if p.strip() != ""]
-        if len(parts) < 2:
-            continue
-        try:
-            depth = float(parts[0])
-            sv = float(parts[1])
-            temp = float(parts[2]) if len(parts) >= 3 else None
-            sal = float(parts[3]) if len(parts) >= 4 else None
-            rows.append((depth, sv, temp, sal))
-        except ValueError:
-            continue
+    date_str, time_str, lat, lon, probe_type = _parse_s01_metadata(
+        header_fields, footer_fields, path.name, log
+    )
+    rows = _parse_s01_rows(header_fields, raw_lines[1:-1])
 
     if not rows:
         raise ValueError(f"No valid numeric rows found in S01 file: {path.name}")
 
-    df = pd.DataFrame(rows, columns=["Depth", "SV", "Temp", "Salinity"])
-    df = df.dropna(subset=["Depth", "SV"])
-    df = _filter_depth(df, remove_zero_depth=remove_zero_depth, max_depth=max_depth)
-
-    if df.empty:
-        raise ValueError(f"No valid samples remain after filtering in {path.name}")
-
-    stats = compute_svp_stats(
+    df = pd.DataFrame(rows, columns=["Depth", "SV", "Temp", "Salinity"]).dropna(
+        subset=["Depth", "SV"]
+    )
+    return _finalize_svp_profile(
+        path,
         df,
-        filename=path.name,
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
         date_str=date_str,
         time_str=time_str,
         lat=lat,
@@ -453,22 +500,30 @@ def read_s01_file(
         project_name=project_name,
         client_name=client_name,
     )
-    return SvpProfile(source_path=path, data=df, stats=stats)
 
 
-def read_m1_file(
-    path: Path,
+def _parse_m1_coord(
+    line: str,
     *,
-    remove_zero_depth: bool = True,
-    max_depth: float | None = None,
-    vessel_name: str = "",
-    project_name: str = "",
-    client_name: str = "",
-    log: LogCallback | None = None,
-) -> SvpProfile:
-    """Read an MVP M1 (.m1) sound velocity profile file."""
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    deg_digits: int,
+    label: str,
+    filename: str,
+    log: LogCallback | None,
+) -> float | None:
+    try:
+        coord_part = line.split(":", 1)[-1].strip()
+        ddm, hemi = [p.strip() for p in coord_part.split(",", 1)]
+        return _parse_nmea_ddm(ddm, hemi, deg_digits=deg_digits)
+    except (ValueError, IndexError):
+        emit_log(log, "warning", f"{filename}: could not parse M1 {label}")
+        return None
 
+
+def _parse_m1_header(
+    lines: list[str],
+    filename: str,
+    log: LogCallback | None,
+) -> tuple[str | None, str | None, float | None, float | None, str | None, int]:
     lat: float | None = None
     lon: float | None = None
     date_str: str | None = None
@@ -486,7 +541,7 @@ def read_m1_file(
                 dt = datetime.strptime(raw_date, "%d/%m/%Y")
                 date_str = dt.strftime("%d/%m/%Y")
             except ValueError:
-                _emit(log, "warning", f"{path.name}: could not parse M1 date")
+                emit_log(log, "warning", f"{filename}: could not parse M1 date")
         elif line.startswith("Time (hh|mm|ss.s):"):
             raw_time = line.split()[-1].strip()
             parts = raw_time.split(":")
@@ -494,21 +549,19 @@ def read_m1_file(
                 try:
                     time_str = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
                 except ValueError:
-                    _emit(log, "warning", f"{path.name}: could not parse M1 time")
+                    emit_log(log, "warning", f"{filename}: could not parse M1 time")
         elif line.startswith("LAT ("):
-            try:
-                coord_part = line.split(":", 1)[-1].strip()
-                ddm, hemi = [p.strip() for p in coord_part.split(",", 1)]
-                lat = _parse_nmea_ddm(ddm, hemi, deg_digits=2)
-            except (ValueError, IndexError):
-                _emit(log, "warning", f"{path.name}: could not parse M1 latitude")
+            parsed_lat = _parse_m1_coord(
+                line, deg_digits=2, label="latitude", filename=filename, log=log
+            )
+            if parsed_lat is not None:
+                lat = parsed_lat
         elif line.startswith("LON ("):
-            try:
-                coord_part = line.split(":", 1)[-1].strip()
-                ddm, hemi = [p.strip() for p in coord_part.split(",", 1)]
-                lon = _parse_nmea_ddm(ddm, hemi, deg_digits=3)
-            except (ValueError, IndexError):
-                _emit(log, "warning", f"{path.name}: could not parse M1 longitude")
+            parsed_lon = _parse_m1_coord(
+                line, deg_digits=3, label="longitude", filename=filename, log=log
+            )
+            if parsed_lon is not None:
+                lon = parsed_lon
         elif line.startswith("SER1 Type:"):
             parts = line.split(",")
             if len(parts) >= 2 and parts[1].strip():
@@ -518,7 +571,57 @@ def read_m1_file(
             break
 
     if end_of_header_idx is None:
-        raise ValueError(f"Missing '<END_OF_HEADER>' marker in M1 file: {path.name}")
+        raise ValueError(f"Missing '<END_OF_HEADER>' marker in M1 file: {filename}")
+
+    return date_str, time_str, lat, lon, probe_type, end_of_header_idx
+
+
+def _extract_m1_columns(df_raw: pd.DataFrame, filename: str) -> pd.DataFrame:
+    lower_map = {str(c).strip().lower(): c for c in df_raw.columns}
+
+    def _find_col(
+        candidates: tuple[str, ...], fallback_idx: int | None
+    ) -> pd.Series | None:
+        for name in candidates:
+            if name in lower_map:
+                return pd.to_numeric(df_raw[lower_map[name]], errors="coerce")
+        if fallback_idx is not None and df_raw.shape[1] > fallback_idx:
+            return pd.to_numeric(df_raw.iloc[:, fallback_idx], errors="coerce")
+        return None
+
+    depth_s = _find_col(("depth",), 1)
+    sv_s = _find_col(("sv", "speed", "sound velocity"), 2)
+    if depth_s is None or sv_s is None:
+        raise ValueError(
+            f"Could not locate Depth and SV columns in M1 file: {filename}"
+        )
+
+    col_map: dict[str, pd.Series] = {"Depth": depth_s, "SV": sv_s}
+    temp_s = _find_col(("temp", "temperature"), 3)
+    if temp_s is not None:
+        col_map["Temp"] = temp_s
+    sal_s = _find_col(("sal", "salinity"), 5)
+    if sal_s is not None:
+        col_map["Salinity"] = sal_s
+
+    return pd.DataFrame(col_map).dropna(subset=["Depth", "SV"])
+
+
+def read_m1_file(
+    path: Path,
+    *,
+    remove_zero_depth: bool = True,
+    max_depth: float | None = None,
+    vessel_name: str = "",
+    project_name: str = "",
+    client_name: str = "",
+    log: LogCallback | None = None,
+) -> SvpProfile:
+    """Read an MVP M1 (.m1) sound velocity profile file."""
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    date_str, time_str, lat, lon, probe_type, end_of_header_idx = _parse_m1_header(
+        lines, path.name, log
+    )
 
     # Skip blank lines to locate the column header row (e.g. "Press, Depth, SV, ...")
     body_lines = [ln for ln in lines[end_of_header_idx:] if ln.strip()]
@@ -546,41 +649,12 @@ def read_m1_file(
     if len(col_names) == df_raw.shape[1]:
         df_raw.columns = col_names
 
-    def _find_col(
-        candidates: tuple[str, ...], fallback_idx: int | None
-    ) -> pd.Series | None:
-        lower_map = {str(c).strip().lower(): c for c in df_raw.columns}
-        for name in candidates:
-            if name in lower_map:
-                return pd.to_numeric(df_raw[lower_map[name]], errors="coerce")
-        if fallback_idx is not None and df_raw.shape[1] > fallback_idx:
-            return pd.to_numeric(df_raw.iloc[:, fallback_idx], errors="coerce")
-        return None
-
-    depth_s = _find_col(("depth",), 1)
-    sv_s = _find_col(("sv", "speed", "sound velocity"), 2)
-    if depth_s is None or sv_s is None:
-        raise ValueError(
-            f"Could not locate Depth and SV columns in M1 file: {path.name}"
-        )
-
-    col_map: dict[str, pd.Series] = {"Depth": depth_s, "SV": sv_s}
-    temp_s = _find_col(("temp", "temperature"), 3)
-    if temp_s is not None:
-        col_map["Temp"] = temp_s
-    sal_s = _find_col(("sal", "salinity"), 5)
-    if sal_s is not None:
-        col_map["Salinity"] = sal_s
-
-    df = pd.DataFrame(col_map).dropna(subset=["Depth", "SV"])
-    df = _filter_depth(df, remove_zero_depth=remove_zero_depth, max_depth=max_depth)
-
-    if df.empty:
-        raise ValueError(f"No valid samples remain after filtering in {path.name}")
-
-    stats = compute_svp_stats(
+    df = _extract_m1_columns(df_raw, path.name)
+    return _finalize_svp_profile(
+        path,
         df,
-        filename=path.name,
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
         date_str=date_str,
         time_str=time_str,
         lat=lat,
@@ -590,7 +664,6 @@ def read_m1_file(
         project_name=project_name,
         client_name=client_name,
     )
-    return SvpProfile(source_path=path, data=df, stats=stats)
 
 
 def read_kmall_svp_file(
@@ -610,32 +683,24 @@ def read_kmall_svp_file(
     is_all = path.suffix.lower() == ".all"
     dgm_label = "U (SVP)" if is_all else "#SVP"
     if len(casts) > 1:
-        _emit(
+        emit_log(
             log,
             "info",
             f"{path.name}: contains {len(casts)} unique {dgm_label} casts; using first cast "
             f"(use Kongsberg MBES Extractor to export all casts individually).",
         )
     cast = casts[0]
-    df = _filter_depth(
-        cast.data.copy(),
-        remove_zero_depth=remove_zero_depth,
-        max_depth=max_depth,
-    )
-    if df.empty:
-        raise ValueError(
-            f"No valid SVP samples remain after filtering in Kongsberg file: {path.name}"
-        )
-
     date_str = cast.timestamp_utc.strftime("%d/%m/%Y") if cast.timestamp_utc else None
     time_str = cast.timestamp_utc.strftime("%H:%M") if cast.timestamp_utc else None
     if is_all:
         probe_type = "Kongsberg ALL"
     else:
         probe_type = f"KMALL ({cast.sensor_format})" if cast.sensor_format else "KMALL"
-    stats = compute_svp_stats(
-        df,
-        filename=path.name,
+    return _finalize_svp_profile(
+        path,
+        cast.data,
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
         date_str=date_str,
         time_str=time_str,
         lat=cast.lat,
@@ -644,8 +709,32 @@ def read_kmall_svp_file(
         vessel_name=vessel_name,
         project_name=project_name,
         client_name=client_name,
+        empty_error=f"No valid SVP samples remain after filtering in Kongsberg file: {path.name}",
     )
-    return SvpProfile(source_path=path, data=df, stats=stats)
+
+
+class _SvpReader(Protocol):
+    def __call__(
+        self,
+        path: Path,
+        *,
+        remove_zero_depth: bool = ...,
+        max_depth: float | None = ...,
+        vessel_name: str = ...,
+        project_name: str = ...,
+        client_name: str = ...,
+        log: LogCallback | None = ...,
+    ) -> SvpProfile: ...
+
+
+_SVP_READERS: dict[str, _SvpReader] = {
+    ".unb": read_unb_file,
+    ".asvp": read_asvp_file,
+    ".s01": read_s01_file,
+    ".m1": read_m1_file,
+    ".kmall": read_kmall_svp_file,
+    ".all": read_kmall_svp_file,
+}
 
 
 def read_svp_file(
@@ -659,55 +748,15 @@ def read_svp_file(
     log: LogCallback | None = None,
 ) -> SvpProfile:
     """Dispatch reading to UNB, ASVP, MVP S01, MVP M1, or Kongsberg KMALL/ALL reader."""
-    ext = path.suffix.lower()
-    if ext == ".unb":
-        return read_unb_file(
-            path,
-            remove_zero_depth=remove_zero_depth,
-            max_depth=max_depth,
-            vessel_name=vessel_name,
-            project_name=project_name,
-            client_name=client_name,
-            log=log,
-        )
-    if ext == ".asvp":
-        return read_asvp_file(
-            path,
-            remove_zero_depth=remove_zero_depth,
-            max_depth=max_depth,
-            vessel_name=vessel_name,
-            project_name=project_name,
-            client_name=client_name,
-            log=log,
-        )
-    if ext == ".s01":
-        return read_s01_file(
-            path,
-            remove_zero_depth=remove_zero_depth,
-            max_depth=max_depth,
-            vessel_name=vessel_name,
-            project_name=project_name,
-            client_name=client_name,
-            log=log,
-        )
-    if ext == ".m1":
-        return read_m1_file(
-            path,
-            remove_zero_depth=remove_zero_depth,
-            max_depth=max_depth,
-            vessel_name=vessel_name,
-            project_name=project_name,
-            client_name=client_name,
-            log=log,
-        )
-    if ext in {".kmall", ".all"}:
-        return read_kmall_svp_file(
-            path,
-            remove_zero_depth=remove_zero_depth,
-            max_depth=max_depth,
-            vessel_name=vessel_name,
-            project_name=project_name,
-            client_name=client_name,
-            log=log,
-        )
-    raise ValueError(f"Unsupported SVP format: {path.name}")
+    reader = _SVP_READERS.get(path.suffix.lower())
+    if reader is None:
+        raise ValueError(f"Unsupported SVP format: {path.name}")
+    return reader(
+        path,
+        remove_zero_depth=remove_zero_depth,
+        max_depth=max_depth,
+        vessel_name=vessel_name,
+        project_name=project_name,
+        client_name=client_name,
+        log=log,
+    )

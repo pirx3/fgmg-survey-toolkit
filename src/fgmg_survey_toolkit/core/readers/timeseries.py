@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from fgmg_survey_toolkit.core.models import LogCallback
+from fgmg_survey_toolkit.core.models import LogCallback, emit_log
 from fgmg_survey_toolkit.core.timeseries import (
     FrequencyInfo,
     calculate_sampling_frequency,
@@ -159,12 +159,12 @@ def read_generic_timeseries(
     freq = calculate_sampling_frequency(
         out["Datetime"], log=log, source_label=file_path.name
     )
-    if log is not None:
-        log(
-            "info",
-            f"Loaded {role} file: {file_path.name} "
-            f"(col='{raw_value_label}', {freq.sample_count} rows, {freq.frequency_hz:.2f} Hz)",
-        )
+    emit_log(
+        log,
+        "info",
+        f"Loaded {role} file: {file_path.name} "
+        f"(col='{raw_value_label}', {freq.sample_count} rows, {freq.frequency_hz:.2f} Hz)",
+    )
     return GenericSeriesData(
         source_path=file_path,
         value_label=raw_value_label,
@@ -183,24 +183,26 @@ _DT_NAME_KEYWORDS: tuple[str, ...] = (
 )
 
 
+_SEPARATOR_ALIASES: dict[str, str | None] = {
+    "auto": None,
+    "none": None,
+    "tab": "\t",
+    r"\t": "\t",
+    "space": r"\s+",
+    "whitespace": r"\s+",
+    r"\s+": r"\s+",
+    "comma": ",",
+    "semicolon": ";",
+}
+
+
 def _normalize_separator_override(separator: str | None) -> str | None:
-    if separator is None:
+    if separator is None or separator == "":
         return None
-    raw = separator
-    if raw == "":
-        return None
-    lower = raw.strip().lower()
-    if lower in {"auto", "none"}:
-        return None
-    if lower in {"tab", r"\t"}:
-        return "\t"
-    if lower in {"space", "whitespace", r"\s+"}:
-        return r"\s+"
-    if lower == "comma":
-        return ","
-    if lower == "semicolon":
-        return ";"
-    return raw
+    lower = separator.strip().lower()
+    if lower in _SEPARATOR_ALIASES:
+        return _SEPARATOR_ALIASES[lower]
+    return separator
 
 
 def _make_unique_column_names(raw_names: list[str], ncols: int) -> list[str]:
@@ -406,6 +408,148 @@ def inspect_tabular_ascii(
     return preview
 
 
+def _resolve_datetime_series(
+    df_raw: pd.DataFrame,
+    col_names: list[str],
+    *,
+    datetime_col: str | int | None,
+    detected_datetime_col: str | None,
+    filename: str,
+) -> tuple[str, set[str], pd.Series]:
+    # Resolve datetime column (auto-detect, explicit name, combined "Date + Time", or 1-based index)
+    dt_spec: str
+    if datetime_col is None or (
+        isinstance(datetime_col, str)
+        and datetime_col.strip().lower() in {"", "auto", "auto-detect"}
+    ):
+        dt_spec = detected_datetime_col or col_names[0]
+    elif isinstance(datetime_col, int):
+        if not (1 <= datetime_col <= len(col_names)):
+            raise ValueError(
+                f"Datetime column index {datetime_col} out of range (1..{len(col_names)})."
+            )
+        dt_spec = col_names[datetime_col - 1]
+    else:
+        raw_dt = str(datetime_col).strip()
+        if raw_dt.isdigit():
+            idx = int(raw_dt)
+            if not (1 <= idx <= len(col_names)):
+                raise ValueError(
+                    f"Datetime column index {idx} out of range (1..{len(col_names)})."
+                )
+            dt_spec = col_names[idx - 1]
+        else:
+            dt_spec = raw_dt
+
+    dt_used_cols: set[str] = set()
+    if " + " in dt_spec:
+        c1, c2 = [p.strip() for p in dt_spec.split(" + ", 1)]
+        if c1 not in col_names or c2 not in col_names:
+            raise ValueError(
+                f"Datetime columns '{c1}' / '{c2}' not found in '{filename}'. "
+                f"Available columns: {', '.join(col_names)}"
+            )
+        dt_used_cols.update({c1, c2})
+        raw_dt_series = (
+            df_raw[c1].astype(str).str.strip()
+            + " "
+            + df_raw[c2].astype(str).str.strip()
+        )
+    else:
+        if dt_spec not in col_names:
+            raise ValueError(
+                f"Datetime column '{dt_spec}' not found in '{filename}'. "
+                f"Available columns: {', '.join(col_names)}"
+            )
+        dt_used_cols.add(dt_spec)
+        raw_dt_series = df_raw[dt_spec]
+
+    return dt_spec, dt_used_cols, _parse_datetimes_smart(raw_dt_series)
+
+
+def _resolve_data_columns(
+    col_names: list[str],
+    *,
+    data_cols: list[str] | tuple[str, ...] | None,
+    numeric_columns: list[str],
+    dt_used_cols: set[str],
+    filename: str,
+) -> list[str]:
+    if data_cols:
+        selected: list[str] = []
+        for req in data_cols:
+            req_clean = req.strip()
+            if not req_clean:
+                continue
+            if req_clean in col_names:
+                col_resolved = req_clean
+            elif req_clean.isdigit() and 1 <= int(req_clean) <= len(col_names):
+                col_resolved = col_names[int(req_clean) - 1]
+            else:
+                raise ValueError(
+                    f"Data column '{req_clean}' not found in '{filename}'. "
+                    f"Available columns: {', '.join(col_names)}"
+                )
+            if col_resolved in dt_used_cols:
+                raise ValueError(
+                    f"Column '{col_resolved}' is already used as the datetime column."
+                )
+            if col_resolved not in selected:
+                selected.append(col_resolved)
+    else:
+        selected = [c for c in numeric_columns if c not in dt_used_cols]
+
+    if not selected:
+        raise ValueError(f"No numeric data columns found or selected in '{filename}'.")
+    return selected
+
+
+def _filter_and_prune_timeseries(
+    df_raw: pd.DataFrame,
+    parsed_dt: pd.Series,
+    selected: list[str],
+    *,
+    start_time: datetime | None,
+    end_time: datetime | None,
+    filename: str,
+    log: LogCallback | None,
+) -> tuple[pd.DataFrame, list[str], int, int]:
+    out_dict: dict[str, pd.Series] = {"Datetime": parsed_dt}
+    for col in selected:
+        out_dict[col] = pd.to_numeric(df_raw[col], errors="coerce")
+
+    out_df = pd.DataFrame(out_dict)
+    total_raw = len(out_df)
+    valid_dt_mask = out_df["Datetime"].notna()
+    dropped_dt = int(total_raw - valid_dt_mask.sum())
+    out_df = out_df.loc[valid_dt_mask].sort_values("Datetime", kind="mergesort")
+
+    if start_time is not None:
+        out_df = out_df[out_df["Datetime"] >= pd.Timestamp(start_time)]
+    if end_time is not None:
+        out_df = out_df[out_df["Datetime"] <= pd.Timestamp(end_time)]
+
+    out_df = out_df.reset_index(drop=True)
+    if out_df.empty:
+        raise ValueError(
+            f"No valid timestamped rows remain in '{filename}' after parsing/filtering."
+        )
+
+    valid_data_cols = [c for c in selected if int(out_df[c].notna().sum()) > 0]
+    if not valid_data_cols:
+        raise ValueError(
+            f"Selected column(s) {', '.join(selected)} contain no valid numeric values in '{filename}'."
+        )
+    if len(valid_data_cols) < len(selected):
+        skipped = [c for c in selected if c not in valid_data_cols]
+        emit_log(
+            log,
+            "warning",
+            f"Skipping column(s) with zero valid numeric values: {', '.join(skipped)}",
+        )
+    return out_df, valid_data_cols, total_raw, dropped_dt
+
+
 def read_multicol_timeseries(
     path: Path,
     *,
@@ -440,128 +584,39 @@ def read_multicol_timeseries(
     col_names = _make_unique_column_names(raw_headers, df_raw.shape[1])
     df_raw.columns = col_names
 
-    # Resolve datetime column (auto-detect, explicit name, combined "Date + Time", or 1-based index)
-    dt_spec: str | None
-    if datetime_col is None or (
-        isinstance(datetime_col, str)
-        and datetime_col.strip().lower() in {"", "auto", "auto-detect"}
-    ):
-        dt_spec = preview.detected_datetime_col or col_names[0]
-    elif isinstance(datetime_col, int):
-        if not (1 <= datetime_col <= len(col_names)):
-            raise ValueError(
-                f"Datetime column index {datetime_col} out of range (1..{len(col_names)})."
-            )
-        dt_spec = col_names[datetime_col - 1]
-    else:
-        raw_dt = str(datetime_col).strip()
-        if raw_dt.isdigit():
-            idx = int(raw_dt)
-            if not (1 <= idx <= len(col_names)):
-                raise ValueError(
-                    f"Datetime column index {idx} out of range (1..{len(col_names)})."
-                )
-            dt_spec = col_names[idx - 1]
-        else:
-            dt_spec = raw_dt
-
-    dt_used_cols: set[str] = set()
-    if " + " in dt_spec:
-        c1, c2 = [p.strip() for p in dt_spec.split(" + ", 1)]
-        if c1 not in col_names or c2 not in col_names:
-            raise ValueError(
-                f"Datetime columns '{c1}' / '{c2}' not found in '{file_path.name}'. "
-                f"Available columns: {', '.join(col_names)}"
-            )
-        dt_used_cols.update({c1, c2})
-        raw_dt_series = (
-            df_raw[c1].astype(str).str.strip()
-            + " "
-            + df_raw[c2].astype(str).str.strip()
-        )
-    else:
-        if dt_spec not in col_names:
-            raise ValueError(
-                f"Datetime column '{dt_spec}' not found in '{file_path.name}'. "
-                f"Available columns: {', '.join(col_names)}"
-            )
-        dt_used_cols.add(dt_spec)
-        raw_dt_series = df_raw[dt_spec]
-
-    parsed_dt = _parse_datetimes_smart(raw_dt_series)
-
-    # Resolve requested data columns
-    if data_cols:
-        selected: list[str] = []
-        for req in data_cols:
-            req_clean = req.strip()
-            if not req_clean:
-                continue
-            if req_clean in col_names:
-                col_resolved = req_clean
-            elif req_clean.isdigit() and 1 <= int(req_clean) <= len(col_names):
-                col_resolved = col_names[int(req_clean) - 1]
-            else:
-                raise ValueError(
-                    f"Data column '{req_clean}' not found in '{file_path.name}'. "
-                    f"Available columns: {', '.join(col_names)}"
-                )
-            if col_resolved in dt_used_cols:
-                raise ValueError(
-                    f"Column '{col_resolved}' is already used as the datetime column."
-                )
-            if col_resolved not in selected:
-                selected.append(col_resolved)
-    else:
-        selected = [c for c in preview.numeric_columns if c not in dt_used_cols]
-
-    if not selected:
-        raise ValueError(
-            f"No numeric data columns found or selected in '{file_path.name}'."
-        )
-
-    out_dict: dict[str, pd.Series] = {"Datetime": parsed_dt}
-    for col in selected:
-        out_dict[col] = pd.to_numeric(df_raw[col], errors="coerce")
-
-    out_df = pd.DataFrame(out_dict)
-    total_raw = len(out_df)
-    valid_dt_mask = out_df["Datetime"].notna()
-    dropped_dt = int(total_raw - valid_dt_mask.sum())
-    out_df = out_df.loc[valid_dt_mask].sort_values("Datetime", kind="mergesort")
-
-    if start_time is not None:
-        out_df = out_df[out_df["Datetime"] >= pd.Timestamp(start_time)]
-    if end_time is not None:
-        out_df = out_df[out_df["Datetime"] <= pd.Timestamp(end_time)]
-
-    out_df = out_df.reset_index(drop=True)
-    if out_df.empty:
-        raise ValueError(
-            f"No valid timestamped rows remain in '{file_path.name}' after parsing/filtering."
-        )
-
-    valid_data_cols = [c for c in selected if int(out_df[c].notna().sum()) > 0]
-    if not valid_data_cols:
-        raise ValueError(
-            f"Selected column(s) {', '.join(selected)} contain no valid numeric values in '{file_path.name}'."
-        )
-    if len(valid_data_cols) < len(selected) and log is not None:
-        skipped = [c for c in selected if c not in valid_data_cols]
-        log(
-            "warning",
-            f"Skipping column(s) with zero valid numeric values: {', '.join(skipped)}",
-        )
+    dt_spec, dt_used_cols, parsed_dt = _resolve_datetime_series(
+        df_raw,
+        col_names,
+        datetime_col=datetime_col,
+        detected_datetime_col=preview.detected_datetime_col,
+        filename=file_path.name,
+    )
+    selected = _resolve_data_columns(
+        col_names,
+        data_cols=data_cols,
+        numeric_columns=preview.numeric_columns,
+        dt_used_cols=dt_used_cols,
+        filename=file_path.name,
+    )
+    out_df, valid_data_cols, total_raw, dropped_dt = _filter_and_prune_timeseries(
+        df_raw,
+        parsed_dt,
+        selected,
+        start_time=start_time,
+        end_time=end_time,
+        filename=file_path.name,
+        log=log,
+    )
 
     freq = calculate_sampling_frequency(
         out_df["Datetime"], log=log, source_label=file_path.name
     )
-    if log is not None:
-        log(
-            "info",
-            f"Loaded {file_path.name}: {len(out_df):,} rows @ {freq.frequency_hz:.2f} Hz | "
-            f"Datetime='{dt_spec}' | Columns={', '.join(valid_data_cols)}",
-        )
+    emit_log(
+        log,
+        "info",
+        f"Loaded {file_path.name}: {len(out_df):,} rows @ {freq.frequency_hz:.2f} Hz | "
+        f"Datetime='{dt_spec}' | Columns={', '.join(valid_data_cols)}",
+    )
 
     return MultiColTimeSeries(
         source_path=file_path,

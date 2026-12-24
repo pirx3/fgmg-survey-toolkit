@@ -10,7 +10,7 @@ from fgmg_survey_toolkit.core.readers.kmall import (
     KmallRuntimeInterval,
     KmallRuntimeSummary,
 )
-from fgmg_survey_toolkit.core.reporting import COLOR_SV
+from fgmg_survey_toolkit.core.reporting import COLOR_SV, format_duration_seconds
 
 _MAX_TIMELINE_PARAM_COLS = 8
 
@@ -42,14 +42,7 @@ def _format_dt(dt: datetime | None) -> str:
 
 
 def _format_duration(start: datetime, end: datetime) -> str:
-    total = max(0, int(round((end - start).total_seconds())))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours > 0:
-        return f"{hours}h {minutes:02d}m {secs:02d}s"
-    if minutes > 0:
-        return f"{minutes}m {secs:02d}s"
-    return f"{secs}s"
+    return format_duration_seconds((end - start).total_seconds())
 
 
 def _format_ping_range(first_ping: int | None, last_ping: int | None) -> str:
@@ -82,52 +75,15 @@ def _format_changes_plain(interval: KmallRuntimeInterval) -> str:
     return "; ".join(parts)
 
 
-def render_runtime_parameters_markdown(
+def _format_time_span(summary: KmallRuntimeSummary) -> str:
+    if summary.start_utc and summary.end_utc:
+        return f"{_format_dt(summary.start_utc)} → {_format_dt(summary.end_utc)} UTC"
+    return "—"
+
+
+def _build_timeline_headers(
     summary: KmallRuntimeSummary,
-    *,
-    title: str = "MBS Runtime Parameters Report",
-    system_model: str = "",
-    source_name: str = "",
-    files_scanned: int = 1,
-) -> str:
-    """Render a 3-part GitHub-Flavored Markdown report of KMALL `#IOP` runtime parameters."""
-    lines: list[str] = [f"# {title}", ""]
-
-    # Session summary metadata
-    ping_span = _format_ping_range(summary.first_ping, summary.last_ping)
-    time_span = (
-        f"{_format_dt(summary.start_utc)} → {_format_dt(summary.end_utc)} UTC"
-        if summary.start_utc and summary.end_utc
-        else "—"
-    )
-    lines.append(f"- **Echo Sounder:** {system_model or 'Unknown'}")
-    if source_name:
-        lines.append(f"- **Source:** `{source_name}` ({files_scanned} file(s))")
-    lines.append(f"- **Time Span (UTC):** {time_span}")
-    lines.append(
-        f"- **Ping Range:** {ping_span} ({summary.total_pings:,} unique pings)"
-    )
-    lines.append(
-        f"- **Runtime Parameter States:** {len(summary.intervals)} interval(s) "
-        f"(from {summary.total_iop_packets:,} `#IOP` packets"
-        + (
-            f", {summary.collapsed_zero_ping_states} zero-ping click(s) collapsed"
-            if summary.collapsed_zero_ping_states > 0
-            else ""
-        )
-        + ")"
-    )
-    lines.append(
-        f"- **Parameters:** {len(summary.all_param_keys)} total — "
-        f"{len(summary.constant_params)} constant, "
-        f"{len(summary.changing_param_keys)} changed"
-    )
-    lines.append("")
-
-    # Section 1: Grouped Change Intervals
-    lines.append("## 1. Runtime Parameter Intervals (Grouped by Active Settings)")
-    lines.append("")
-
+) -> tuple[list[str], bool]:
     show_param_cols = 0 < len(summary.changing_param_keys) <= _MAX_TIMELINE_PARAM_COLS
     headers = [
         "#",
@@ -141,7 +97,15 @@ def render_runtime_parameters_markdown(
     if show_param_cols:
         headers.extend(_short_param_label(k) for k in summary.changing_param_keys)
     headers.append("Changed Parameters")
+    return headers, show_param_cols
 
+
+def _render_md_timeline_section(summary: KmallRuntimeSummary) -> list[str]:
+    lines: list[str] = [
+        "## 1. Runtime Parameter Intervals (Grouped by Active Settings)",
+        "",
+    ]
+    headers, show_param_cols = _build_timeline_headers(summary)
     lines.append("| " + " | ".join(_md_esc(h) for h in headers) + " |")
     lines.append("| " + " | ".join("---" for _ in headers) + " |")
 
@@ -170,11 +134,15 @@ def render_runtime_parameters_markdown(
         lines.append(
             "> No runtime parameter changes were detected across the scanned dataset."
         )
+    return lines
 
-    # Section 2: Baseline Constant Parameters
-    lines.append("")
-    lines.append("## 2. Baseline Parameters (Constant Across Entire Dataset)")
-    lines.append("")
+
+def _render_md_baseline_section(summary: KmallRuntimeSummary) -> list[str]:
+    lines: list[str] = [
+        "",
+        "## 2. Baseline Parameters (Constant Across Entire Dataset)",
+        "",
+    ]
     if summary.constant_params:
         lines.append("| Section | Parameter | Value |")
         lines.append("| --- | --- | --- |")
@@ -183,40 +151,39 @@ def render_runtime_parameters_markdown(
             lines.append(f"| {_md_esc(sec)} | {_md_esc(param)} | {_md_esc(val)} |")
     else:
         lines.append("_All parameters varied across intervals._")
-
-    # Section 3: Full Parameter Matrix (when multiple intervals exist)
-    if len(summary.intervals) > 1 and summary.all_param_keys:
-        lines.append("")
-        lines.append("## 3. Full Parameter Matrix (All Parameters × Intervals)")
-        lines.append("")
-        changing_set = set(summary.changing_param_keys)
-        mat_headers = ["Section", "Parameter"] + [
-            f"#{iv.interval_index} ({_format_ping_range(iv.first_ping, iv.last_ping)})"
-            for iv in summary.intervals
-        ]
-        lines.append("| " + " | ".join(_md_esc(h) for h in mat_headers) + " |")
-        lines.append("| " + " | ".join("---" for _ in mat_headers) + " |")
-        for key in summary.all_param_keys:
-            sec, param = _split_section_param(key)
-            param_disp = (
-                f"**{_md_esc(param)}**" if key in changing_set else _md_esc(param)
-            )
-            vals = []
-            for iv in summary.intervals:
-                raw_v = iv.params.get(key, "—")
-                if key in iv.changed_from_prev:
-                    vals.append(f"**{_md_esc(raw_v)}**")
-                else:
-                    vals.append(_md_esc(raw_v))
-            lines.append(
-                f"| {_md_esc(sec)} | {param_disp} | " + " | ".join(vals) + " |"
-            )
-
-    lines.append("")
-    return "\n".join(lines)
+    return lines
 
 
-def render_runtime_parameters_html(
+def _render_md_matrix_section(summary: KmallRuntimeSummary) -> list[str]:
+    if len(summary.intervals) <= 1 or not summary.all_param_keys:
+        return []
+    lines: list[str] = [
+        "",
+        "## 3. Full Parameter Matrix (All Parameters × Intervals)",
+        "",
+    ]
+    changing_set = set(summary.changing_param_keys)
+    mat_headers = ["Section", "Parameter"] + [
+        f"#{iv.interval_index} ({_format_ping_range(iv.first_ping, iv.last_ping)})"
+        for iv in summary.intervals
+    ]
+    lines.append("| " + " | ".join(_md_esc(h) for h in mat_headers) + " |")
+    lines.append("| " + " | ".join("---" for _ in mat_headers) + " |")
+    for key in summary.all_param_keys:
+        sec, param = _split_section_param(key)
+        param_disp = f"**{_md_esc(param)}**" if key in changing_set else _md_esc(param)
+        vals = []
+        for iv in summary.intervals:
+            raw_v = iv.params.get(key, "—")
+            if key in iv.changed_from_prev:
+                vals.append(f"**{_md_esc(raw_v)}**")
+            else:
+                vals.append(_md_esc(raw_v))
+        lines.append(f"| {_md_esc(sec)} | {param_disp} | " + " | ".join(vals) + " |")
+    return lines
+
+
+def render_runtime_parameters_markdown(
     summary: KmallRuntimeSummary,
     *,
     title: str = "MBS Runtime Parameters Report",
@@ -224,48 +191,48 @@ def render_runtime_parameters_html(
     source_name: str = "",
     files_scanned: int = 1,
 ) -> str:
-    """Render a self-contained offline HTML report with 3-part runtime parameter views."""
-    safe_title = _esc(title)
+    """Render a 3-part GitHub-Flavored Markdown report of KMALL `#IOP` runtime parameters."""
+    lines: list[str] = [f"# {title}", ""]
+
     ping_span = _format_ping_range(summary.first_ping, summary.last_ping)
-    time_span = (
-        f"{_format_dt(summary.start_utc)} → {_format_dt(summary.end_utc)} UTC"
-        if summary.start_utc and summary.end_utc
-        else "—"
-    )
-
-    subtitle_parts: list[str] = []
-    if system_model:
-        subtitle_parts.append(system_model)
+    time_span = _format_time_span(summary)
+    lines.append(f"- **Echo Sounder:** {system_model or 'Unknown'}")
     if source_name:
-        subtitle_parts.append(f"Source: {source_name} ({files_scanned} file(s))")
-    subtitle_parts.append(time_span)
-    safe_subtitle = _esc(" · ".join(subtitle_parts))
-
-    collapsed_note = (
-        f" · {summary.collapsed_zero_ping_states} transient 0-ping click(s) collapsed"
-        if summary.collapsed_zero_ping_states > 0
-        else ""
+        lines.append(f"- **Source:** `{source_name}` ({files_scanned} file(s))")
+    lines.append(f"- **Time Span (UTC):** {time_span}")
+    lines.append(
+        f"- **Ping Range:** {ping_span} ({summary.total_pings:,} unique pings)"
     )
-
-    # Section 1: Change Intervals table
-    show_param_cols = 0 < len(summary.changing_param_keys) <= _MAX_TIMELINE_PARAM_COLS
-    timeline_headers = [
-        "#",
-        "Ping Range",
-        "Pings",
-        "From (UTC)",
-        "To (UTC)",
-        "Duration",
-        "File(s)",
-    ]
-    if show_param_cols:
-        timeline_headers.extend(
-            _short_param_label(k) for k in summary.changing_param_keys
+    lines.append(
+        f"- **Runtime Parameter States:** {len(summary.intervals)} interval(s) "
+        f"(from {summary.total_iop_packets:,} `#IOP` packets"
+        + (
+            f", {summary.collapsed_zero_ping_states} zero-ping click(s) collapsed"
+            if summary.collapsed_zero_ping_states > 0
+            else ""
         )
-    timeline_headers.append("Changed Parameters")
+        + ")"
+    )
+    lines.append(
+        f"- **Parameters:** {len(summary.all_param_keys)} total — "
+        f"{len(summary.constant_params)} constant, "
+        f"{len(summary.changing_param_keys)} changed"
+    )
+    lines.append("")
 
-    th_html = "".join(f"<th>{_esc(h)}</th>" for h in timeline_headers)
-    timeline_rows_html: list[str] = []
+    lines.extend(_render_md_timeline_section(summary))
+    lines.extend(_render_md_baseline_section(summary))
+    lines.extend(_render_md_matrix_section(summary))
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _render_html_timeline_rows(
+    summary: KmallRuntimeSummary,
+    *,
+    show_param_cols: bool,
+) -> str:
+    rows_html: list[str] = []
     for iv in summary.intervals:
         cells: list[str] = [
             f'<td class="num">{iv.interval_index}</td>',
@@ -294,26 +261,21 @@ def render_runtime_parameters_html(
         if iv.interval_index == 1 and not iv.changed_from_prev:
             diff_html = '<span class="pill pill-init">Initial settings</span>'
         elif iv.changed_from_prev:
-            pills = []
-            for key, (old_v, new_v) in iv.changed_from_prev.items():
-                pills.append(
-                    f'<span class="pill pill-diff">'
-                    f"<strong>{_esc(_short_param_label(key))}:</strong> "
-                    f"{_esc(old_v or '—')} &rarr; {_esc(new_v or '—')}</span>"
-                )
+            pills = [
+                f'<span class="pill pill-diff">'
+                f"<strong>{_esc(_short_param_label(key))}:</strong> "
+                f"{_esc(old_v or '—')} &rarr; {_esc(new_v or '—')}</span>"
+                for key, (old_v, new_v) in iv.changed_from_prev.items()
+            ]
             diff_html = " ".join(pills)
         else:
             diff_html = "—"
         cells.append(f'<td class="diff-col">{diff_html}</td>')
-        timeline_rows_html.append(f"<tr>{''.join(cells)}</tr>")
+        rows_html.append(f"<tr>{''.join(cells)}</tr>")
+    return "".join(rows_html)
 
-    no_changes_banner = (
-        '<div class="info-banner">No runtime parameter changes were detected across the scanned dataset.</div>'
-        if not summary.changing_param_keys
-        else ""
-    )
 
-    # Section 2: Constant Baseline Parameters grouped by section
+def _render_html_baseline_grid(summary: KmallRuntimeSummary) -> str:
     grouped_constant: dict[str, list[tuple[str, str]]] = {}
     for key, val in summary.constant_params.items():
         sec, param = _split_section_param(key)
@@ -331,13 +293,12 @@ def render_runtime_parameters_html(
             f'<table class="kv-table">{rows}</table>'
             f"</div>"
         )
-    baseline_grid_html = (
-        f'<div class="baseline-grid">{"".join(baseline_cards_html)}</div>'
-        if baseline_cards_html
-        else '<div class="info-banner">All parameters changed across intervals.</div>'
-    )
+    if baseline_cards_html:
+        return f'<div class="baseline-grid">{"".join(baseline_cards_html)}</div>'
+    return '<div class="info-banner">All parameters changed across intervals.</div>'
 
-    # Section 3: Collapsible Full Parameter Matrix
+
+def _render_html_matrix_table(summary: KmallRuntimeSummary) -> tuple[str, str]:
     changing_set = set(summary.changing_param_keys)
     mat_th = "<th>Section</th><th>Parameter</th>" + "".join(
         f"<th>#{iv.interval_index}<br>"
@@ -347,9 +308,10 @@ def render_runtime_parameters_html(
     mat_rows: list[str] = []
     for key in summary.all_param_keys:
         sec, param = _split_section_param(key)
-        is_changing = key in changing_set
         row_cls = (
-            "matrix-row row-changing" if is_changing else "matrix-row row-constant"
+            "matrix-row row-changing"
+            if key in changing_set
+            else "matrix-row row-constant"
         )
         row_cells = [
             f"<td>{_esc(sec)}</td>",
@@ -366,15 +328,11 @@ def render_runtime_parameters_html(
             else:
                 row_cells.append(f"<td>{_esc(val)}</td>")
         mat_rows.append(f'<tr class="{row_cls}">{"".join(row_cells)}</tr>')
+    return mat_th, "".join(mat_rows)
 
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{safe_title}</title>
-  <style>
-    :root {{
+
+def _runtime_report_css() -> str:
+    return f"""    :root {{
       --navy: {COLOR_SV};
       --navy-light: #e8eff8;
       --border: #d5dde8;
@@ -617,7 +575,89 @@ def render_runtime_parameters_html(
       body {{ background: #ffffff; padding: 0; }}
       .filter-input, .matrix-controls {{ display: none; }}
       section {{ box-shadow: none; break-inside: avoid; }}
-    }}
+    }}"""
+
+
+def _runtime_report_js() -> str:
+    return """    (function () {
+      function wireTableFilter(inputId, selector) {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+        input.addEventListener("input", function () {
+          const q = input.value.trim().toLowerCase();
+          document.querySelectorAll(selector).forEach(function (row) {
+            row.style.display = !q || row.textContent.toLowerCase().includes(q) ? "" : "none";
+          });
+        });
+      }
+
+      wireTableFilter("timeline-filter", "#timeline-table tbody tr");
+      wireTableFilter("baseline-filter", ".baseline-grid .filterable-row");
+
+      const chkChanged = document.getElementById("chk-changed-only");
+      const matFilter = document.getElementById("matrix-filter");
+      function updateMatrix() {
+        const onlyChanged = chkChanged && chkChanged.checked;
+        const q = matFilter ? matFilter.value.trim().toLowerCase() : "";
+        document.querySelectorAll("#matrix-table tbody tr").forEach(function (row) {
+          const matchChanged = !onlyChanged || row.classList.contains("row-changing");
+          const matchText = !q || row.textContent.toLowerCase().includes(q);
+          row.style.display = matchChanged && matchText ? "" : "none";
+        });
+      }
+      if (chkChanged) chkChanged.addEventListener("change", updateMatrix);
+      if (matFilter) matFilter.addEventListener("input", updateMatrix);
+    })();"""
+
+
+def render_runtime_parameters_html(
+    summary: KmallRuntimeSummary,
+    *,
+    title: str = "MBS Runtime Parameters Report",
+    system_model: str = "",
+    source_name: str = "",
+    files_scanned: int = 1,
+) -> str:
+    """Render a self-contained offline HTML report with 3-part runtime parameter views."""
+    safe_title = _esc(title)
+    ping_span = _format_ping_range(summary.first_ping, summary.last_ping)
+    time_span = _format_time_span(summary)
+
+    subtitle_parts: list[str] = []
+    if system_model:
+        subtitle_parts.append(system_model)
+    if source_name:
+        subtitle_parts.append(f"Source: {source_name} ({files_scanned} file(s))")
+    subtitle_parts.append(time_span)
+    safe_subtitle = _esc(" · ".join(subtitle_parts))
+
+    collapsed_note = (
+        f" · {summary.collapsed_zero_ping_states} transient 0-ping click(s) collapsed"
+        if summary.collapsed_zero_ping_states > 0
+        else ""
+    )
+
+    timeline_headers, show_param_cols = _build_timeline_headers(summary)
+    th_html = "".join(f"<th>{_esc(h)}</th>" for h in timeline_headers)
+    timeline_rows_html = _render_html_timeline_rows(
+        summary, show_param_cols=show_param_cols
+    )
+    no_changes_banner = (
+        '<div class="info-banner">No runtime parameter changes were detected across the scanned dataset.</div>'
+        if not summary.changing_param_keys
+        else ""
+    )
+    baseline_grid_html = _render_html_baseline_grid(summary)
+    mat_th, mat_rows_html = _render_html_matrix_table(summary)
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{safe_title}</title>
+  <style>
+{_runtime_report_css()}
   </style>
 </head>
 <body>
@@ -658,7 +698,7 @@ def render_runtime_parameters_html(
       <div class="table-wrap">
         <table class="data-table" id="timeline-table">
           <thead><tr>{th_html}</tr></thead>
-          <tbody>{"".join(timeline_rows_html)}</tbody>
+          <tbody>{timeline_rows_html}</tbody>
         </table>
       </div>
       {no_changes_banner}
@@ -682,7 +722,7 @@ def render_runtime_parameters_html(
         <div class="table-wrap">
           <table class="data-table" id="matrix-table">
             <thead><tr>{mat_th}</tr></thead>
-            <tbody>{"".join(mat_rows)}</tbody>
+            <tbody>{mat_rows_html}</tbody>
           </table>
         </div>
       </details>
@@ -690,35 +730,7 @@ def render_runtime_parameters_html(
   </div>
 
   <script>
-    (function () {{
-      function wireTableFilter(inputId, selector) {{
-        const input = document.getElementById(inputId);
-        if (!input) return;
-        input.addEventListener("input", function () {{
-          const q = input.value.trim().toLowerCase();
-          document.querySelectorAll(selector).forEach(function (row) {{
-            row.style.display = !q || row.textContent.toLowerCase().includes(q) ? "" : "none";
-          }});
-        }});
-      }}
-
-      wireTableFilter("timeline-filter", "#timeline-table tbody tr");
-      wireTableFilter("baseline-filter", ".baseline-grid .filterable-row");
-
-      const chkChanged = document.getElementById("chk-changed-only");
-      const matFilter = document.getElementById("matrix-filter");
-      function updateMatrix() {{
-        const onlyChanged = chkChanged && chkChanged.checked;
-        const q = matFilter ? matFilter.value.trim().toLowerCase() : "";
-        document.querySelectorAll("#matrix-table tbody tr").forEach(function (row) {{
-          const matchChanged = !onlyChanged || row.classList.contains("row-changing");
-          const matchText = !q || row.textContent.toLowerCase().includes(q);
-          row.style.display = matchChanged && matchText ? "" : "none";
-        }});
-      }}
-      if (chkChanged) chkChanged.addEventListener("change", updateMatrix);
-      if (matFilter) matFilter.addEventListener("input", updateMatrix);
-    }})();
+{_runtime_report_js()}
   </script>
 </body>
 </html>

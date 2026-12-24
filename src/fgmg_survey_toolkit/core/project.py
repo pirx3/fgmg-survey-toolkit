@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from fgmg_survey_toolkit.core.models import VESSEL_LIST
+from fgmg_survey_toolkit.core.timeseries import normalize_time_system
 
 SCHEMA_VERSION = 1
 
@@ -323,9 +324,9 @@ class ProjectConfig:
                 if num_match:
                     config.leap_seconds = int(float(num_match.group(0)))
             elif key.startswith("observed gnss time system"):
-                config.time_systems.observed_gnss = _normalize_time_system(val)
+                config.time_systems.observed_gnss = normalize_time_system(val)
             elif key.startswith("observed hdg time system"):
-                config.time_systems.observed_hdg = _normalize_time_system(val)
+                config.time_systems.observed_hdg = normalize_time_system(val)
             elif "gnss name" in key:
                 if val not in config.sensors.gnss_systems:
                     config.sensors.gnss_systems.append(val)
@@ -334,13 +335,6 @@ class ProjectConfig:
                     config.sensors.hdg_systems.append(val)
 
         return config
-
-
-def _normalize_time_system(raw: str) -> str:
-    upper = raw.upper()
-    if "GPS" in upper:
-        return "GPS"
-    return "UTC"
 
 
 def _toml_escape(text: str) -> str:

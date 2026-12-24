@@ -12,7 +12,6 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from matplotlib.axes import Axes
-from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 from matplotlib.ticker import FormatStrFormatter
 from plotly.subplots import make_subplots
@@ -29,19 +28,22 @@ from fgmg_survey_toolkit.core.reporting import (
     A4_INCHES,
     COLOR_SV,
     COLOR_TEMP,
-    DPI_DEFAULT,
     FACECOLOR_DEFAULT,
     GRID_COLOR,
     add_optional_logos,
+    add_styled_mpl_table,
     build_pdf_metadata,
+    build_report_suptitle,
+    build_styled_plotly_table,
     escape_plotly_html,
     make_timestamp_prefix,
+    save_matplotlib_figure_outputs,
 )
 from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
-    deduplicate_and_sort_timestamps,
     filter_time_window,
+    merge_aligned_timestamps,
     remove_outliers_sigma,
 )
 
@@ -50,6 +52,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 _DGNSS_COMPANY_LOGO_LOC: tuple[float, float] = (0.05, 1.59)
 _DGNSS_CLIENT_LOGO_LOC: tuple[float, float] = (0.91, 1.59)
+_HIST_AXES_WIDTH = 0.62
+_HIST_TABLE_SCALE = 0.75 / _HIST_AXES_WIDTH
+_TABLE_HEADER_COLOR = "#6788b1"
 
 
 @dataclass(slots=True)
@@ -187,8 +192,6 @@ def _draw_marginal_histograms(
     binwidth = 0.01
     xymax = float(max(np.max(np.abs(xf)), np.max(np.abs(yf))))
     lim = (int(xymax / binwidth) + 1) * binwidth
-    if lim <= 0:
-        lim = binwidth
     if lim / binwidth > 200:
         bins = [float(v) for v in np.linspace(-lim, lim, 101)]
     else:
@@ -200,58 +203,16 @@ def _draw_marginal_histograms(
     ax_histy.set_facecolor(FACECOLOR_DEFAULT)
 
 
-def make_dgnss_figure(
+def _report_title(config: DgnssVerificationConfig) -> str:
+    return f"Dynamic {config.title}" if config.dynamic else config.title
+
+
+def _plot_positions_panel(
+    ax_pos: Axes,
     merged_df: pd.DataFrame,
     stats: DgnssStats,
     config: DgnssVerificationConfig,
-    *,
-    log: LogCallback | None = None,
-) -> Figure:
-    """Create a full A4 Matplotlib Figure with positions, deltas, optional histograms, and tables."""
-    report_title = f"Dynamic {config.title}" if config.dynamic else config.title
-
-    left_lines = [f"Vessel: {config.vessel}"]
-    if config.location.strip():
-        left_lines.append(f"Location: {config.location.strip()}")
-    left_lines.append(f"\nObserved GNSS: {config.observed_name}")
-    left_lines.append(f"Reference GNSS: {config.reference_name}")
-    title_left = "\n".join(left_lines)
-
-    title_right = (
-        f"Start Logging: {stats.start_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n"
-        f"End Logging: {stats.end_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n\n"
-        f"Total Observations: {stats.observations_count} at {stats.frequency_hz:.1f} Hz"
-    )
-
-    sup_parts = [report_title]
-    if config.project_name.strip():
-        sup_parts.append(config.project_name.strip())
-    if config.client_name.strip():
-        sup_parts.append(config.client_name.strip())
-    super_title = "\n\n".join(sup_parts)
-
-    fig, (ax_pos, ax_delta) = plt.subplots(
-        2, 1, figsize=A4_INCHES, constrained_layout=False
-    )
-    fig.subplots_adjust(
-        left=0.15,
-        right=0.90,
-        top=0.80,
-        bottom=0.15,
-        hspace=0.60,
-    )
-    fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
-
-    for ax in (ax_pos, ax_delta):
-        ax.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax.set_facecolor(FACECOLOR_DEFAULT)
-        ax.tick_params(labelcolor="black", labelsize=7)
-        ax.ticklabel_format(useOffset=False, style="plain")
-
-    ax_pos.set_title(title_left, loc="left", fontsize=8, y=1.12, pad=0)
-    ax_pos.set_title(title_right, loc="right", fontsize=8, y=1.12, pad=0)
-
-    # Top subplot: Absolute Positions (exact legacy QAlg_dgnss_verification.py layout)
+) -> None:
     ax_pos.scatter(
         merged_df["UTM_EASTING_Observed"],
         merged_df["UTM_NORTHING_Observed"],
@@ -281,7 +242,6 @@ def make_dgnss_figure(
     )
     ax_pos.margins(config.plot_margin)
 
-    # Table below Absolute Positions
     pos_cols = (
         "Description",
         "Mean Easting\n(m)",
@@ -311,22 +271,27 @@ def make_dgnss_figure(
                 f"{stats.ref_sd2_n:.2f}",
             ],
         ]
-    table_pos = ax_pos.table(
-        cellText=pos_rows,
-        colLabels=pos_cols,
-        loc="bottom",
-        colColours=["#6788b1"] * 5,
-        cellLoc="center",
-        rowLoc="right",
-        colWidths=[0.35, 0.15, 0.15, 0.15, 0.15],
+    add_styled_mpl_table(
+        ax_pos,
+        cell_text=pos_rows,
+        col_labels=pos_cols,
+        col_widths=[0.35, 0.15, 0.15, 0.15, 0.15],
         bbox=(0.0, -0.41, 1.0, 0.27),
+        header_color=_TABLE_HEADER_COLOR,
+        row_loc="right",
+        font_size=7,
     )
-    table_pos.auto_set_font_size(False)
-    table_pos.set_fontsize(7)
 
-    # Bottom subplot: Delta Easting vs Delta Northing
+
+def _plot_deltas_panel(
+    fig: Figure,
+    ax_delta: Axes,
+    merged_df: pd.DataFrame,
+    stats: DgnssStats,
+    config: DgnssVerificationConfig,
+) -> None:
     if config.include_histogram:
-        ax_delta.set_position((0.15, 0.15, 0.62, 0.20))
+        ax_delta.set_position((0.15, 0.15, _HIST_AXES_WIDTH, 0.20))
 
     de_arr = merged_df["Delta Easting"].to_numpy(dtype=float)
     dn_arr = merged_df["Delta Northing"].to_numpy(dtype=float)
@@ -369,7 +334,6 @@ def make_dgnss_figure(
             pad=10,
         )
 
-    # Table below Delta subplot (exact legacy 5-column layout)
     delta_cols = (
         "Description",
         "Mean dE\n(m)",
@@ -385,24 +349,76 @@ def make_dgnss_figure(
         f"{stats.delta_sd2_n:.2f}",
     ]
     delta_table_bbox = (
-        (0.0, -0.43, 0.75 / 0.62, 0.24)
+        (0.0, -0.43, _HIST_TABLE_SCALE, 0.24)
         if config.include_histogram
         else (0.0, -0.34, 1.0, 0.19)
     )
-    table_delta = ax_delta.table(
-        cellText=[delta_row],
-        colLabels=delta_cols,
-        loc="bottom",
-        colColours=["#6788b1"] * 5,
-        cellLoc="center",
-        rowLoc="right",
-        colWidths=[0.35, 0.15, 0.15, 0.15, 0.15],
+    add_styled_mpl_table(
+        ax_delta,
+        cell_text=[delta_row],
+        col_labels=delta_cols,
+        col_widths=[0.35, 0.15, 0.15, 0.15, 0.15],
         bbox=delta_table_bbox,
+        header_color=_TABLE_HEADER_COLOR,
+        row_loc="right",
+        font_size=7,
     )
-    table_delta.auto_set_font_size(False)
-    table_delta.set_fontsize(7)
 
-    footer_xy = (0.75 / 0.62, -0.60) if config.include_histogram else (1.0, -0.50)
+
+def make_dgnss_figure(
+    merged_df: pd.DataFrame,
+    stats: DgnssStats,
+    config: DgnssVerificationConfig,
+    *,
+    log: LogCallback | None = None,
+) -> Figure:
+    """Create a full A4 Matplotlib Figure with positions, deltas, optional histograms, and tables."""
+    report_title = _report_title(config)
+
+    left_lines = [f"Vessel: {config.vessel}"]
+    if config.location.strip():
+        left_lines.append(f"Location: {config.location.strip()}")
+    left_lines.append(f"\nObserved GNSS: {config.observed_name}")
+    left_lines.append(f"Reference GNSS: {config.reference_name}")
+    title_left = "\n".join(left_lines)
+
+    title_right = (
+        f"Start Logging: {stats.start_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n"
+        f"End Logging: {stats.end_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n\n"
+        f"Total Observations: {stats.observations_count} at {stats.frequency_hz:.1f} Hz"
+    )
+
+    super_title = build_report_suptitle(
+        report_title,
+        project_name=config.project_name,
+        client_name=config.client_name,
+    )
+
+    fig, (ax_pos, ax_delta) = plt.subplots(
+        2, 1, figsize=A4_INCHES, constrained_layout=False
+    )
+    fig.subplots_adjust(
+        left=0.15,
+        right=0.90,
+        top=0.80,
+        bottom=0.15,
+        hspace=0.60,
+    )
+    fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
+
+    for ax in (ax_pos, ax_delta):
+        ax.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
+        ax.set_facecolor(FACECOLOR_DEFAULT)
+        ax.tick_params(labelcolor="black", labelsize=7)
+        ax.ticklabel_format(useOffset=False, style="plain")
+
+    ax_pos.set_title(title_left, loc="left", fontsize=8, y=1.12, pad=0)
+    ax_pos.set_title(title_right, loc="right", fontsize=8, y=1.12, pad=0)
+
+    _plot_positions_panel(ax_pos, merged_df, stats, config)
+    _plot_deltas_panel(fig, ax_delta, merged_df, stats, config)
+
+    footer_xy = (_HIST_TABLE_SCALE, -0.60) if config.include_histogram else (1.0, -0.50)
     ax_delta.annotate(
         f"Observed GNSS file: {config.observed_path.name}\n"
         f"Reference GNSS file: {config.reference_path.name}",
@@ -424,41 +440,11 @@ def make_dgnss_figure(
     return fig
 
 
-def make_dgnss_plotly_figure(
-    merged_df: pd.DataFrame,
+def _add_dgnss_summary_table(
+    fig: go.Figure,
     stats: DgnssStats,
     config: DgnssVerificationConfig,
-) -> go.Figure:
-    """Build a WebGL-accelerated interactive Plotly HTML report for DGNSS verification."""
-    report_title = f"Dynamic {config.title}" if config.dynamic else config.title
-    subtitle = (
-        f"{config.observed_name} vs. {config.reference_name} | "
-        f"Vessel: {config.vessel} | "
-        f"{stats.observations_count} epochs @ {stats.frequency_hz:.1f} Hz ({stats.time_system_label}) | "
-        f"Mean dE/dN: {stats.delta_mean_e:+.3f} / {stats.delta_mean_n:+.3f} m | "
-        f"2DRMS: {stats.drms2_2d:.3f} m"
-    )
-
-    fig = make_subplots(
-        rows=3,
-        cols=2,
-        specs=[
-            [{"type": "table", "colspan": 2}, None],
-            [{"type": "xy"}, {"type": "xy"}],
-            [{"type": "xy", "colspan": 2}, None],
-        ],
-        row_heights=[0.16, 0.44, 0.40],
-        vertical_spacing=0.09,
-        horizontal_spacing=0.08,
-        subplot_titles=(
-            "Verification Summary",
-            f"Positions: {config.observed_name} vs. {config.reference_name}",
-            "Delta Easting vs. Delta Northing (Ref − Obs)",
-            f"Delta Easting & Northing Time-Series ({stats.time_system_label})",
-        ),
-    )
-
-    # Row 1: Summary stats table
+) -> None:
     summary_headers = [
         "Metric",
         "Mean dE (m)",
@@ -480,24 +466,17 @@ def make_dgnss_plotly_figure(
         [f"{stats.p95_radial:.4f}"],
     ]
     fig.add_trace(
-        go.Table(
-            header={
-                "values": summary_headers,
-                "fill_color": "#012f66",
-                "font": {"color": "white", "size": 11},
-                "align": "center",
-            },
-            cells={
-                "values": summary_cells,
-                "fill_color": "#f8f9fa",
-                "font": {"size": 11},
-                "align": "center",
-            },
-        ),
+        build_styled_plotly_table(summary_headers, summary_cells),
         row=1,
         col=1,
     )
 
+
+def _add_dgnss_traces(
+    fig: go.Figure,
+    merged_df: pd.DataFrame,
+    config: DgnssVerificationConfig,
+) -> None:
     # Row 2 Col 1: Positions Scattergl
     fig.add_trace(
         go.Scattergl(
@@ -566,6 +545,44 @@ def make_dgnss_plotly_figure(
         col=1,
     )
 
+
+def make_dgnss_plotly_figure(
+    merged_df: pd.DataFrame,
+    stats: DgnssStats,
+    config: DgnssVerificationConfig,
+) -> go.Figure:
+    """Build a WebGL-accelerated interactive Plotly HTML report for DGNSS verification."""
+    report_title = _report_title(config)
+    subtitle = (
+        f"{config.observed_name} vs. {config.reference_name} | "
+        f"Vessel: {config.vessel} | "
+        f"{stats.observations_count} epochs @ {stats.frequency_hz:.1f} Hz ({stats.time_system_label}) | "
+        f"Mean dE/dN: {stats.delta_mean_e:+.3f} / {stats.delta_mean_n:+.3f} m | "
+        f"2DRMS: {stats.drms2_2d:.3f} m"
+    )
+
+    fig = make_subplots(
+        rows=3,
+        cols=2,
+        specs=[
+            [{"type": "table", "colspan": 2}, None],
+            [{"type": "xy"}, {"type": "xy"}],
+            [{"type": "xy", "colspan": 2}, None],
+        ],
+        row_heights=[0.16, 0.44, 0.40],
+        vertical_spacing=0.09,
+        horizontal_spacing=0.08,
+        subplot_titles=(
+            "Verification Summary",
+            f"Positions: {config.observed_name} vs. {config.reference_name}",
+            "Delta Easting vs. Delta Northing (Ref − Obs)",
+            f"Delta Easting & Northing Time-Series ({stats.time_system_label})",
+        ),
+    )
+
+    _add_dgnss_summary_table(fig, stats, config)
+    _add_dgnss_traces(fig, merged_df, config)
+
     fig.update_xaxes(title_text="Easting (m)", row=2, col=1)
     fig.update_yaxes(
         title_text="Northing (m)", scaleanchor="x", scaleratio=1, row=2, col=1
@@ -595,19 +612,13 @@ def make_dgnss_plotly_figure(
     return fig
 
 
-def run_dgnss_verification(
+def _load_and_prepare_dgnss_data(
     config: DgnssVerificationConfig,
     *,
     log: LogCallback | None = None,
     progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
-) -> DgnssVerificationResult:
-    """Execute unified DGNSS position verification and write PDF, PNG, CSV, and Plotly HTML."""
-    check_cancelled(cancel_event)
-
-    out_dir = Path(config.output_folder)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+) -> tuple[pd.DataFrame, str, int]:
     df_obs = read_gnss_position_file(
         config.observed_path,
         role="Observed",
@@ -638,29 +649,17 @@ def run_dgnss_verification(
         leap_seconds=config.leap_seconds,
         log=log,
     )
-    df_ref_clean = deduplicate_and_sort_timestamps(
-        df_ref_aligned, label=config.reference_path.name, log=log
-    )
-    df_obs_clean = deduplicate_and_sort_timestamps(
-        df_obs_aligned, label=config.observed_path.name, log=log
-    )
-
-    merged = (
-        pd.merge(
-            df_ref_clean,
-            df_obs_clean,
-            on="Datetime",
-            how="inner",
-            validate="one_to_one",
-        )
-        .sort_values("Datetime", kind="mergesort")
-        .reset_index(drop=True)
-    )
-    if merged.empty:
-        raise ValueError(
+    merged = merge_aligned_timestamps(
+        df_ref_aligned,
+        df_obs_aligned,
+        left_label=config.reference_path.name,
+        right_label=config.observed_path.name,
+        empty_message=(
             "Observed and Reference GNSS files have no overlapping timestamps. "
             "Check the configured time systems (UTC vs GPS) and leap seconds."
-        )
+        ),
+        log=log,
+    )
 
     merged = filter_time_window(
         merged,
@@ -701,6 +700,28 @@ def run_dgnss_verification(
 
     if progress:
         progress(60)
+    return merged, ts_label, outliers_removed
+
+
+def run_dgnss_verification(
+    config: DgnssVerificationConfig,
+    *,
+    log: LogCallback | None = None,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> DgnssVerificationResult:
+    """Execute unified DGNSS position verification and write PDF, PNG, CSV, and Plotly HTML."""
+    check_cancelled(cancel_event)
+
+    out_dir = Path(config.output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    merged, ts_label, outliers_removed = _load_and_prepare_dgnss_data(
+        config,
+        log=log,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
 
     check_cancelled(cancel_event)
     stats = compute_dgnss_stats(
@@ -720,7 +741,7 @@ def run_dgnss_verification(
 
     now = datetime.now()
     timestamp = make_timestamp_prefix(now)
-    report_title = f"Dynamic {config.title}" if config.dynamic else config.title
+    report_title = _report_title(config)
     pdf_metadata = build_pdf_metadata(
         vessel=config.vessel,
         title=report_title,
@@ -729,20 +750,17 @@ def run_dgnss_verification(
 
     suffix = "_Hist" if config.include_histogram else ""
     pdf_path = out_dir / f"{timestamp}_DGNSS_Verification{suffix}_Report.pdf"
-    png_path: Path | None = None
 
     fig = make_dgnss_figure(merged, stats, config, log=log)
-    try:
-        if config.save_png:
-            png_path = pdf_path.with_suffix(".png")
-            fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            emit_log(log, "info", f"Saved PNG: {png_path.name}")
-
-        with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
-            pp.savefig(fig, dpi=DPI_DEFAULT)
-        emit_log(log, "success", f"Saved DGNSS PDF: {pdf_path}")
-    finally:
-        plt.close(fig)
+    png_path = save_matplotlib_figure_outputs(
+        fig,
+        pdf_path,
+        pdf_metadata=pdf_metadata,
+        save_png=config.save_png,
+    )
+    if png_path is not None:
+        emit_log(log, "info", f"Saved PNG: {png_path.name}")
+    emit_log(log, "success", f"Saved DGNSS PDF: {pdf_path}")
 
     if progress:
         progress(80)

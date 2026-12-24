@@ -129,25 +129,6 @@ class SvpReportConfig:
     remove_zero_depth: bool = True
     max_depth: float | None = None
 
-    def to_preset_dict(self) -> dict[str, Any]:
-        """Serialize reusable project/report defaults (excluding input/output paths)."""
-        return {
-            "vessel": self.vessel,
-            "project_name": self.project_name,
-            "client_name": self.client_name,
-            "title": self.title,
-            "company_logo": str(self.company_logo) if self.company_logo else None,
-            "client_logo": str(self.client_logo) if self.client_logo else None,
-            "individual_pdfs": self.individual_pdfs,
-            "save_png": self.save_png,
-            "save_csv": self.save_csv,
-            "save_html": self.save_html,
-            "save_map": self.save_map,
-            "offline_html": self.offline_html,
-            "remove_zero_depth": self.remove_zero_depth,
-            "max_depth": self.max_depth,
-        }
-
     @classmethod
     def load_preset(cls, preset_path: Path) -> dict[str, Any]:
         """Load legacy JSON preset defaults."""

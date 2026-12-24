@@ -12,15 +12,10 @@ from fgmg_survey_toolkit.core.geodesy import (
     dms_to_decimal_degrees,
     meridian_convergence_array,
 )
-from fgmg_survey_toolkit.core.models import LogCallback
+from fgmg_survey_toolkit.core.models import LogCallback, emit_log
 from fgmg_survey_toolkit.core.timeseries import calculate_sampling_frequency
 
 _IE_DATA_ROW_RE = re.compile(r"^\s*\d{4}/\d{2}/\d{2}\s+\d+(?:\.\d+)?")
-
-
-def _emit(log: LogCallback | None, level: str, message: str) -> None:
-    if log is not None:
-        log(level, message)
 
 
 def _attach_meridian_convergence(
@@ -45,13 +40,55 @@ def _attach_meridian_convergence(
     mean_lat = float(np.nanmean(df[lat_col].to_numpy(dtype=float)))
     mean_lon = float(np.nanmean(df[lon_col].to_numpy(dtype=float)))
     mean_conv = float(np.nanmean(conv))
-    _emit(
+    emit_log(
         log,
         "info",
         f"Meridian convergence ({role}): {mean_conv:.4f}° "
         f"(EPSG:{epsg}, Zone {zone}, Lat {mean_lat:.5f}, Lon {mean_lon:.5f})",
     )
     return df
+
+
+def _finalize_gnss_position_df(
+    out: pd.DataFrame,
+    *,
+    path: Path,
+    role: str,
+    source_label: str,
+    empty_label: str,
+    include_geo: bool = False,
+    utm_zone: int | None = None,
+    warn_low_freq: bool = False,
+    log: LogCallback | None = None,
+) -> pd.DataFrame:
+    drop_cols = ["Datetime", f"UTM_EASTING_{role}", f"UTM_NORTHING_{role}"]
+    if include_geo and f"Lat_{role}" in out.columns:
+        drop_cols.extend([f"Lat_{role}", f"Lon_{role}"])
+    out = out.dropna(subset=drop_cols).reset_index(drop=True)
+    if out.empty:
+        raise ValueError(f"No valid epochs found in {empty_label}: {path.name}")
+
+    if include_geo:
+        out = _attach_meridian_convergence(out, role=role, utm_zone=utm_zone, log=log)
+
+    freq = calculate_sampling_frequency(
+        out["Datetime"], log=log, source_label=path.name
+    )
+    if warn_low_freq and freq.frequency_hz < 1.0:
+        emit_log(
+            log,
+            "warning",
+            f"Data frequency of {path.name} is {freq.frequency_hz:.5f} Hz "
+            f"(expected >= 1.0 Hz).",
+        )
+    else:
+        emit_log(
+            log,
+            "info",
+            f"Loaded {source_label} ({role}): {path.name} "
+            f"({freq.sample_count} epochs, {freq.frequency_hz:.2f} Hz)",
+        )
+    return out
 
 
 def read_nrcan_pos(
@@ -146,28 +183,16 @@ def read_nrcan_pos(
             if not zones.empty:
                 utm_zone_hint = int(zones.iloc[0])
 
-    drop_cols = ["Datetime", f"UTM_EASTING_{role}", f"UTM_NORTHING_{role}"]
-    if include_geo and f"Lat_{role}" in out.columns:
-        drop_cols.extend([f"Lat_{role}", f"Lon_{role}"])
-    out = out.dropna(subset=drop_cols).reset_index(drop=True)
-    if out.empty:
-        raise ValueError(f"No valid epochs found in POS file: {path.name}")
-
-    if include_geo:
-        out = _attach_meridian_convergence(
-            out, role=role, utm_zone=utm_zone_hint, log=log
-        )
-
-    freq = calculate_sampling_frequency(
-        out["Datetime"], log=log, source_label=path.name
+    return _finalize_gnss_position_df(
+        out,
+        path=path,
+        role=role,
+        source_label="NRCAN POS",
+        empty_label="POS file",
+        include_geo=include_geo,
+        utm_zone=utm_zone_hint,
+        log=log,
     )
-    _emit(
-        log,
-        "info",
-        f"Loaded NRCAN POS ({role}): {path.name} "
-        f"({freq.sample_count} epochs, {freq.frequency_hz:.2f} Hz)",
-    )
-    return out
 
 
 def read_ie_epochs_txt(
@@ -221,30 +246,16 @@ def read_ie_epochs_txt(
         out[f"Lat_{role}"] = pd.to_numeric(df_raw.iloc[:, 2], errors="coerce")
         out[f"Lon_{role}"] = pd.to_numeric(df_raw.iloc[:, 3], errors="coerce")
 
-    drop_cols = ["Datetime", f"UTM_EASTING_{role}", f"UTM_NORTHING_{role}"]
-    if include_geo:
-        drop_cols.extend([f"Lat_{role}", f"Lon_{role}"])
-    out = out.dropna(subset=drop_cols).reset_index(drop=True)
-    if out.empty:
-        raise ValueError(
-            f"No valid epochs found in Inertial Explorer file: {path.name}"
-        )
-
-    if include_geo:
-        out = _attach_meridian_convergence(
-            out, role=role, utm_zone=utm_zone_hint, log=log
-        )
-
-    freq = calculate_sampling_frequency(
-        out["Datetime"], log=log, source_label=path.name
+    return _finalize_gnss_position_df(
+        out,
+        path=path,
+        role=role,
+        source_label="Inertial Explorer TXT",
+        empty_label="Inertial Explorer file",
+        include_geo=include_geo,
+        utm_zone=utm_zone_hint,
+        log=log,
     )
-    _emit(
-        log,
-        "info",
-        f"Loaded Inertial Explorer TXT ({role}): {path.name} "
-        f"({freq.sample_count} epochs, {freq.frequency_hz:.2f} Hz)",
-    )
-    return out
 
 
 def read_posmv_txt(
@@ -274,26 +285,15 @@ def read_posmv_txt(
         out[f"Lat_{role}"] = pd.to_numeric(df_raw["Lat"], errors="coerce")
         out[f"Lon_{role}"] = pd.to_numeric(df_raw["Long"], errors="coerce")
 
-    drop_cols = ["Datetime", f"UTM_EASTING_{role}", f"UTM_NORTHING_{role}"]
-    if include_geo and f"Lat_{role}" in out.columns:
-        drop_cols.extend([f"Lat_{role}", f"Lon_{role}"])
-    out = out.dropna(subset=drop_cols).reset_index(drop=True)
-    if out.empty:
-        raise ValueError(f"No valid epochs found in POS MV file: {path.name}")
-
-    if include_geo:
-        out = _attach_meridian_convergence(out, role=role, log=log)
-
-    freq = calculate_sampling_frequency(
-        out["Datetime"], log=log, source_label=path.name
+    return _finalize_gnss_position_df(
+        out,
+        path=path,
+        role=role,
+        source_label="POS MV TXT",
+        empty_label="POS MV file",
+        include_geo=include_geo,
+        log=log,
     )
-    _emit(
-        log,
-        "info",
-        f"Loaded POS MV TXT ({role}): {path.name} "
-        f"({freq.sample_count} epochs, {freq.frequency_hz:.2f} Hz)",
-    )
-    return out
 
 
 def read_qinsy_gnss_txt(
@@ -318,30 +318,15 @@ def read_qinsy_gnss_txt(
             f"UTM_NORTHING_{role}": pd.to_numeric(df_raw.iloc[:, 2], errors="coerce"),
         }
     )
-    out = out.dropna(
-        subset=["Datetime", f"UTM_EASTING_{role}", f"UTM_NORTHING_{role}"]
-    ).reset_index(drop=True)
-    if out.empty:
-        raise ValueError(f"No valid epochs found in Qinsy TXT file: {path.name}")
-
-    freq = calculate_sampling_frequency(
-        out["Datetime"], log=log, source_label=path.name
+    return _finalize_gnss_position_df(
+        out,
+        path=path,
+        role=role,
+        source_label="Qinsy GNSS TXT",
+        empty_label="Qinsy TXT file",
+        warn_low_freq=True,
+        log=log,
     )
-    if freq.frequency_hz < 1.0:
-        _emit(
-            log,
-            "warning",
-            f"Data frequency of {path.name} is {freq.frequency_hz:.5f} Hz "
-            f"(expected >= 1.0 Hz).",
-        )
-    else:
-        _emit(
-            log,
-            "info",
-            f"Loaded Qinsy GNSS TXT ({role}): {path.name} "
-            f"({freq.sample_count} epochs, {freq.frequency_hz:.2f} Hz)",
-        )
-    return out
 
 
 def read_gnss_position_file(
@@ -401,6 +386,56 @@ def read_gnss_position_file(
     )
 
 
+def _read_heading_table(
+    file_path: Path,
+    *,
+    role: str,
+    kmall_sensor: str,
+    kmall_resample_1hz: bool,
+    log: LogCallback | None,
+) -> tuple[pd.DataFrame, str]:
+    suffix = file_path.suffix.lower()
+    if suffix in {".kmall", ".all"}:
+        from fgmg_survey_toolkit.core.readers.mbes import read_mbes_heading_df
+
+        out = read_mbes_heading_df(
+            file_path,
+            role=role,
+            sensor=kmall_sensor,
+            resample_1hz=kmall_resample_1hz,
+            log=log,
+        )
+        source_kind = "Kongsberg ALL Heading" if suffix == ".all" else "KMALL Heading"
+        return out, source_kind
+
+    with file_path.open("r", encoding="utf-8", errors="replace") as fh:
+        first_line = fh.readline().strip()
+
+    if "\t" in first_line and "UTCTime" in first_line and "Heading" in first_line:
+        df_raw = pd.read_csv(file_path, sep="\t", index_col=False)
+        out = pd.DataFrame(
+            {
+                "Datetime": pd.to_datetime(df_raw["UTCTime"], errors="coerce"),
+                f"HEADING_{role}": pd.to_numeric(df_raw["Heading"], errors="coerce"),
+            }
+        )
+        return out, "POS MV Heading"
+
+    df_raw = pd.read_csv(file_path, sep=",", engine="python")
+    if df_raw.shape[1] < 2:
+        raise ValueError(
+            f"Heading file '{file_path.name}' has only {df_raw.shape[1]} column(s); "
+            f"expected at least 2 columns (Datetime, Heading)."
+        )
+    out = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(df_raw.iloc[:, 0], errors="coerce"),
+            f"HEADING_{role}": pd.to_numeric(df_raw.iloc[:, 1], errors="coerce"),
+        }
+    )
+    return out, "Heading TXT"
+
+
 def read_heading_file(
     path: Path,
     *,
@@ -414,52 +449,13 @@ def read_heading_file(
     if not file_path.is_file():
         raise FileNotFoundError(f"Heading input file not found: {file_path}")
 
-    if file_path.suffix.lower() in {".kmall", ".all"}:
-        from fgmg_survey_toolkit.core.readers.mbes import read_mbes_heading_df
-
-        out = read_mbes_heading_df(
-            file_path,
-            role=role,
-            sensor=kmall_sensor,
-            resample_1hz=kmall_resample_1hz,
-            log=log,
-        )
-        source_kind = (
-            "Kongsberg ALL Heading"
-            if file_path.suffix.lower() == ".all"
-            else "KMALL Heading"
-        )
-    else:
-        with file_path.open("r", encoding="utf-8", errors="replace") as fh:
-            first_line = fh.readline().strip()
-
-        if "\t" in first_line and "UTCTime" in first_line and "Heading" in first_line:
-            df_raw = pd.read_csv(file_path, sep="\t", index_col=False)
-            out = pd.DataFrame(
-                {
-                    "Datetime": pd.to_datetime(df_raw["UTCTime"], errors="coerce"),
-                    f"HEADING_{role}": pd.to_numeric(
-                        df_raw["Heading"], errors="coerce"
-                    ),
-                }
-            )
-            source_kind = "POS MV Heading"
-        else:
-            df_raw = pd.read_csv(file_path, sep=",", engine="python")
-            if df_raw.shape[1] < 2:
-                raise ValueError(
-                    f"Heading file '{file_path.name}' has only {df_raw.shape[1]} column(s); "
-                    f"expected at least 2 columns (Datetime, Heading)."
-                )
-            out = pd.DataFrame(
-                {
-                    "Datetime": pd.to_datetime(df_raw.iloc[:, 0], errors="coerce"),
-                    f"HEADING_{role}": pd.to_numeric(
-                        df_raw.iloc[:, 1], errors="coerce"
-                    ),
-                }
-            )
-            source_kind = "Heading TXT"
+    out, source_kind = _read_heading_table(
+        file_path,
+        role=role,
+        kmall_sensor=kmall_sensor,
+        kmall_resample_1hz=kmall_resample_1hz,
+        log=log,
+    )
 
     out = out.dropna(subset=["Datetime", f"HEADING_{role}"]).reset_index(drop=True)
     if out.empty:
@@ -469,14 +465,14 @@ def read_heading_file(
         out["Datetime"], log=log, source_label=file_path.name
     )
     if freq.frequency_hz < 1.0:
-        _emit(
+        emit_log(
             log,
             "warning",
             f"Data frequency of {file_path.name} is {freq.frequency_hz:.5f} Hz "
             f"(expected >= 1.0 Hz).",
         )
     else:
-        _emit(
+        emit_log(
             log,
             "info",
             f"Loaded {source_kind} ({role}): {file_path.name} "

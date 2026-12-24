@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -46,12 +48,124 @@ app = typer.Typer(
     help="FGMG Survey Toolkit CLI — hydrographic QC, Kongsberg MBES (.kmall / .all) extraction & reporting (single files, batch folders, TOML projects).",
     no_args_is_help=True,
 )
+DEFAULT_LEAP_SECONDS = 18
 project_app = typer.Typer(
     name="project",
     help="Manage FGMG Survey Toolkit TOML project configuration files.",
     no_args_is_help=True,
 )
 app.add_typer(project_app, name="project")
+
+# Shared Typer Annotated option aliases across CLI commands
+_ProjectFileOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--project-file",
+        "-p",
+        exists=True,
+        dir_okay=False,
+        help="TOML project config file (CLI flags override project values).",
+    ),
+]
+_VesselOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--vessel",
+        help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)}).",
+    ),
+]
+_ProjectHeaderOpt = Annotated[
+    str | None,
+    typer.Option("--project", help="Project name for report header."),
+]
+_ClientHeaderOpt = Annotated[
+    str | None,
+    typer.Option("--client", help="Client name for report header."),
+]
+_ProjectShortOpt = Annotated[
+    str | None,
+    typer.Option("--project", help="Project name."),
+]
+_ClientShortOpt = Annotated[
+    str | None,
+    typer.Option("--client", help="Client name."),
+]
+_LocationOpt = Annotated[
+    str | None,
+    typer.Option("--location", help="Mobilization/survey location."),
+]
+_ReportTitleOpt = Annotated[
+    str | None,
+    typer.Option("--title", help="Report title."),
+]
+_CompanyLogoOpt = Annotated[
+    Path | None,
+    typer.Option("--company-logo", help="Optional path to company logo image."),
+]
+_ClientLogoOpt = Annotated[
+    Path | None,
+    typer.Option("--client-logo", help="Optional path to client logo image."),
+]
+_LeapSecondsOpt = Annotated[
+    int | None,
+    typer.Option("--leap-seconds", help="GPS − UTC leap seconds (default 18)."),
+]
+_StartIsoOpt = Annotated[
+    str | None,
+    typer.Option("--start", help="Optional inclusive start timestamp (ISO 8601)."),
+]
+_EndIsoOpt = Annotated[
+    str | None,
+    typer.Option("--end", help="Optional inclusive end timestamp (ISO 8601)."),
+]
+_RemoveZeroDepthOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--remove-zero-depth/--keep-zero-depth",
+        help="Filter out depth <= 0 m samples.",
+    ),
+]
+_MaxDepthOpt = Annotated[
+    float | None,
+    typer.Option(
+        "--max-depth",
+        help="Optional maximum depth cutoff in meters (<= 0 disables cutoff).",
+    ),
+]
+_PngImageOpt = Annotated[
+    bool | None,
+    typer.Option("--png/--no-png", help="Also export high-DPI PNG image."),
+]
+_CsvSummaryOpt = Annotated[
+    bool | None,
+    typer.Option("--csv/--no-csv", help="Export summary statistics CSV."),
+]
+_CsvMergedOpt = Annotated[
+    bool | None,
+    typer.Option("--csv/--no-csv", help="Export merged verification CSV."),
+]
+_HtmlPlotlyOpt = Annotated[
+    bool | None,
+    typer.Option("--html/--no-html", help="Export interactive Plotly HTML."),
+]
+_OfflineHtmlFullOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--offline-html/--cdn-html",
+        help="Bundle Plotly.js inside HTML (works offline) vs smaller CDN-linked HTML.",
+    ),
+]
+_OfflineHtmlOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--offline-html/--cdn-html",
+        help="Bundle Plotly.js inside HTML (offline) vs CDN-linked HTML.",
+    ),
+]
+_OfflineHtmlShortOpt = Annotated[
+    bool | None,
+    typer.Option("--offline-html/--cdn-html", help="Offline vs CDN Plotly HTML."),
+]
 
 
 def _console_log(level: str, message: str) -> None:
@@ -84,6 +198,129 @@ def _pick(cli_val: Any, defaults: dict[str, Any], key: str, fallback: Any) -> An
     return fallback
 
 
+def _load_project_defaults(
+    project_file: Path | None, tool_id: str
+) -> tuple[ProjectConfig | None, dict[str, Any]]:
+    if project_file is None:
+        return None, {}
+    proj_cfg = ProjectConfig.load(project_file)
+    return proj_cfg, dict(proj_cfg.get_tool_settings(tool_id))
+
+
+def _resolve_output_folder(
+    out: Path | None, defaults: dict[str, Any], fallback: Path
+) -> Path:
+    proj_out = _opt_path(defaults.get("output_folder"))
+    return (out or proj_out or fallback).resolve()
+
+
+def _pick_positive_float(
+    cli_val: float | None, defaults: dict[str, Any], key: str
+) -> float | None:
+    resolved = _pick(cli_val, defaults, key, None)
+    if resolved is None:
+        return None
+    val = float(resolved)
+    return val if val > 0 else None
+
+
+def _pick_optional_float(
+    cli_val: float | None, defaults: dict[str, Any], key: str
+) -> float | None:
+    if cli_val is not None:
+        return cli_val
+    raw = defaults.get(key)
+    return float(raw) if raw not in (None, "") else None
+
+
+def _parse_optional_iso_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError as exc:
+        _console_log("error", f"Invalid ISO-8601 timestamp: {exc}")
+        raise typer.Exit(code=1) from exc
+
+
+def _execute_cli_tool[T](runner: Callable[..., T], config: Any) -> T:
+    try:
+        return runner(config, log=_console_log)
+    except Exception as exc:
+        _console_log("error", str(exc))
+        raise typer.Exit(code=1) from exc
+
+
+def _print_standard_outputs(
+    output_folder: Path,
+    *,
+    pdf_file: Path | None = None,
+    pdf_files: Sequence[Path] = (),
+    html_file: Path | None = None,
+    html_files: Sequence[Path] = (),
+    map_html_file: Path | None = None,
+    csv_file: Path | None = None,
+    png_file: Path | None = None,
+    png_files: Sequence[Path] = (),
+    csv_label: str = "CSV: ",
+) -> None:
+    typer.echo("")
+    typer.secho(f"Output folder: {output_folder}", fg=typer.colors.CYAN, bold=True)
+    if pdf_files:
+        typer.echo(f"  PDFs ({len(pdf_files)}): {pdf_files[0]}")
+    elif pdf_file is not None:
+        typer.echo(f"  PDF:  {pdf_file}")
+    if html_files:
+        typer.echo(f"  HTML ({len(html_files)}): {html_files[0]}")
+    elif html_file is not None:
+        typer.echo(f"  HTML: {html_file}")
+    if map_html_file is not None:
+        typer.echo(f"  Map HTML: {map_html_file}")
+    if csv_file is not None:
+        typer.echo(f"  {csv_label} {csv_file}")
+    if png_files:
+        typer.echo(f"  PNGs ({len(png_files)}): {png_files[0]}")
+    elif png_file is not None:
+        typer.echo(f"  PNG:  {png_file}")
+
+
+def _resolve_heading_baseline(
+    baseline: str | None,
+    proj_cfg: ProjectConfig | None,
+    gnss_system: str | None,
+    hdg_adjustment: float | None,
+) -> tuple[str | None, float | None]:
+    resolved_name = gnss_system
+    resolved_adj = hdg_adjustment
+    if baseline is None:
+        return resolved_name, resolved_adj
+    if proj_cfg is None:
+        _console_log("error", "--baseline requires --project-file to be provided.")
+        raise typer.Exit(code=1)
+    matched = proj_cfg.find_baseline(baseline)
+    if matched is None:
+        available = ", ".join(b.name for b in proj_cfg.baselines) or "(none)"
+        source_name = (
+            proj_cfg.source_path.name
+            if proj_cfg.source_path is not None
+            else "project file"
+        )
+        _console_log(
+            "error",
+            f"Baseline '{baseline}' not found in {source_name}. Available: {available}",
+        )
+        raise typer.Exit(code=1)
+    if resolved_name is None:
+        resolved_name = matched.name
+    if resolved_adj is None:
+        resolved_adj = matched.hdg_adjustment_deg
+        _console_log(
+            "info",
+            f"Using baseline '{matched.name}' → heading adjustment {resolved_adj:+.3f}°",
+        )
+    return resolved_name, resolved_adj
+
+
 @app.command("svp-report")
 def svp_report_cmd(
     input_path: Annotated[
@@ -102,43 +339,13 @@ def svp_report_cmd(
             help="Output folder (defaults to project default or <input>/svp_output).",
         ),
     ] = None,
-    project_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--project-file",
-            "-p",
-            exists=True,
-            dir_okay=False,
-            help="TOML project config file (CLI flags override project values).",
-        ),
-    ] = None,
-    vessel: Annotated[
-        str | None,
-        typer.Option(
-            "--vessel",
-            help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)}).",
-        ),
-    ] = None,
-    project: Annotated[
-        str | None,
-        typer.Option("--project", help="Project name for report header."),
-    ] = None,
-    client: Annotated[
-        str | None,
-        typer.Option("--client", help="Client name for report header."),
-    ] = None,
-    title: Annotated[
-        str | None,
-        typer.Option("--title", help="Report title."),
-    ] = None,
-    company_logo: Annotated[
-        Path | None,
-        typer.Option("--company-logo", help="Optional path to company logo image."),
-    ] = None,
-    client_logo: Annotated[
-        Path | None,
-        typer.Option("--client-logo", help="Optional path to client logo image."),
-    ] = None,
+    project_file: _ProjectFileOpt = None,
+    vessel: _VesselOpt = None,
+    project: _ProjectHeaderOpt = None,
+    client: _ClientHeaderOpt = None,
+    title: _ReportTitleOpt = None,
+    company_logo: _CompanyLogoOpt = None,
+    client_logo: _ClientLogoOpt = None,
     individual_pdfs: Annotated[
         bool | None,
         typer.Option(
@@ -150,10 +357,7 @@ def svp_report_cmd(
         bool | None,
         typer.Option("--png/--no-png", help="Also export high-DPI PNG per cast."),
     ] = None,
-    csv: Annotated[
-        bool | None,
-        typer.Option("--csv/--no-csv", help="Export summary statistics CSV."),
-    ] = None,
+    csv: _CsvSummaryOpt = None,
     html: Annotated[
         bool | None,
         typer.Option("--html/--no-html", help="Export interactive Plotly HTML report."),
@@ -165,27 +369,9 @@ def svp_report_cmd(
             help="Export interactive Leaflet + OpenSeaMap HTML of SVP cast locations.",
         ),
     ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option(
-            "--offline-html/--cdn-html",
-            help="Bundle Plotly.js inside HTML (works offline) vs smaller CDN-linked HTML.",
-        ),
-    ] = None,
-    remove_zero_depth: Annotated[
-        bool | None,
-        typer.Option(
-            "--remove-zero-depth/--keep-zero-depth",
-            help="Filter out depth <= 0 m samples.",
-        ),
-    ] = None,
-    max_depth: Annotated[
-        float | None,
-        typer.Option(
-            "--max-depth",
-            help="Optional maximum depth cutoff in meters (<= 0 disables cutoff).",
-        ),
-    ] = None,
+    offline_html: _OfflineHtmlFullOpt = None,
+    remove_zero_depth: _RemoveZeroDepthOpt = None,
+    max_depth: _MaxDepthOpt = None,
     preset: Annotated[
         Path | None,
         typer.Option(
@@ -197,10 +383,7 @@ def svp_report_cmd(
     ] = None,
 ) -> None:
     """Generate A4 PDF, optional PNG, CSV statistics, and interactive HTML SVP reports."""
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("svp_report"))
+    _, defaults = _load_project_defaults(project_file, "svp_report")
     if preset is not None:
         defaults.update(SvpReportConfig.load_preset(preset))
 
@@ -209,12 +392,8 @@ def svp_report_cmd(
         if input_path.is_dir()
         else input_path.parent / "svp_output"
     )
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (out or proj_out or default_out).resolve()
-
-    resolved_max_depth = _pick(max_depth, defaults, "max_depth", None)
-    if resolved_max_depth is not None and float(resolved_max_depth) <= 0:
-        resolved_max_depth = None
+    output_folder = _resolve_output_folder(out, defaults, default_out)
+    resolved_max_depth = _pick_positive_float(max_depth, defaults, "max_depth")
 
     config = SvpReportConfig(
         input_path=input_path,
@@ -236,29 +415,19 @@ def svp_report_cmd(
         remove_zero_depth=bool(
             _pick(remove_zero_depth, defaults, "remove_zero_depth", True)
         ),
-        max_depth=float(resolved_max_depth) if resolved_max_depth is not None else None,
+        max_depth=resolved_max_depth,
     )
 
-    try:
-        result = run_svp_report(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_svp_report, config)
+    _print_standard_outputs(
+        result.output_folder,
+        pdf_files=result.pdf_files,
+        html_files=result.html_files,
+        map_html_file=result.map_html_file,
+        csv_file=result.csv_file,
+        png_files=result.png_files,
+        csv_label="CSV:",
     )
-    if result.pdf_files:
-        typer.echo(f"  PDFs ({len(result.pdf_files)}): {result.pdf_files[0]}")
-    if result.html_files:
-        typer.echo(f"  HTML ({len(result.html_files)}): {result.html_files[0]}")
-    if result.map_html_file:
-        typer.echo(f"  Map HTML: {result.map_html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV: {result.csv_file}")
-    if result.png_files:
-        typer.echo(f"  PNGs ({len(result.png_files)}): {result.png_files[0]}")
 
 
 @app.command("svp-compare")
@@ -289,40 +458,13 @@ def svp_compare_cmd(
             help="Output folder (defaults to project default or <primary>/svp_comparison).",
         ),
     ] = None,
-    project_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--project-file",
-            "-p",
-            exists=True,
-            dir_okay=False,
-            help="TOML project config file (CLI flags override project values).",
-        ),
-    ] = None,
-    vessel: Annotated[
-        str | None,
-        typer.Option("--vessel", help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)})."),
-    ] = None,
-    project: Annotated[
-        str | None,
-        typer.Option("--project", help="Project name for report header."),
-    ] = None,
-    client: Annotated[
-        str | None,
-        typer.Option("--client", help="Client name for report header."),
-    ] = None,
-    title: Annotated[
-        str | None,
-        typer.Option("--title", help="Report title."),
-    ] = None,
-    company_logo: Annotated[
-        Path | None,
-        typer.Option("--company-logo", help="Optional path to company logo image."),
-    ] = None,
-    client_logo: Annotated[
-        Path | None,
-        typer.Option("--client-logo", help="Optional path to client logo image."),
-    ] = None,
+    project_file: _ProjectFileOpt = None,
+    vessel: _VesselOpt = None,
+    project: _ProjectHeaderOpt = None,
+    client: _ClientHeaderOpt = None,
+    title: _ReportTitleOpt = None,
+    company_logo: _CompanyLogoOpt = None,
+    client_logo: _ClientLogoOpt = None,
     residuals: Annotated[
         bool | None,
         typer.Option(
@@ -330,10 +472,7 @@ def svp_compare_cmd(
             help="Overlay/show SV residuals (Primary - Secondary).",
         ),
     ] = None,
-    png: Annotated[
-        bool | None,
-        typer.Option("--png/--no-png", help="Also export high-DPI PNG image."),
-    ] = None,
+    png: _PngImageOpt = None,
     csv: Annotated[
         bool | None,
         typer.Option("--csv/--no-csv", help="Export depth/residual CSV table."),
@@ -342,42 +481,16 @@ def svp_compare_cmd(
         bool | None,
         typer.Option("--html/--no-html", help="Export interactive Plotly HTML plot."),
     ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option(
-            "--offline-html/--cdn-html",
-            help="Bundle Plotly.js inside HTML (works offline) vs smaller CDN-linked HTML.",
-        ),
-    ] = None,
-    remove_zero_depth: Annotated[
-        bool | None,
-        typer.Option(
-            "--remove-zero-depth/--keep-zero-depth",
-            help="Filter out depth <= 0 m samples.",
-        ),
-    ] = None,
-    max_depth: Annotated[
-        float | None,
-        typer.Option(
-            "--max-depth",
-            help="Optional maximum depth cutoff in meters (<= 0 disables cutoff).",
-        ),
-    ] = None,
+    offline_html: _OfflineHtmlFullOpt = None,
+    remove_zero_depth: _RemoveZeroDepthOpt = None,
+    max_depth: _MaxDepthOpt = None,
 ) -> None:
     """Compare two SVP casts (.unb/.asvp/.s01/.m1) and generate PDF, CSV, PNG, and HTML."""
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("svp_comparison"))
-
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (
-        out or proj_out or (primary_file.parent / "svp_comparison")
-    ).resolve()
-
-    resolved_max_depth = _pick(max_depth, defaults, "max_depth", None)
-    if resolved_max_depth is not None and float(resolved_max_depth) <= 0:
-        resolved_max_depth = None
+    _, defaults = _load_project_defaults(project_file, "svp_comparison")
+    output_folder = _resolve_output_folder(
+        out, defaults, primary_file.parent / "svp_comparison"
+    )
+    resolved_max_depth = _pick_positive_float(max_depth, defaults, "max_depth")
 
     config = SvpComparisonConfig(
         primary_path=primary_file,
@@ -397,26 +510,17 @@ def svp_compare_cmd(
         remove_zero_depth=bool(
             _pick(remove_zero_depth, defaults, "remove_zero_depth", True)
         ),
-        max_depth=float(resolved_max_depth) if resolved_max_depth is not None else None,
+        max_depth=resolved_max_depth,
     )
 
-    try:
-        result = run_svp_comparison(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_svp_comparison, config)
+    _print_standard_outputs(
+        result.output_folder,
+        pdf_file=result.pdf_file,
+        html_file=result.html_file,
+        csv_file=result.csv_file,
+        png_file=result.png_file,
     )
-    typer.echo(f"  PDF:  {result.pdf_file}")
-    if result.html_file:
-        typer.echo(f"  HTML: {result.html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV:  {result.csv_file}")
-    if result.png_file:
-        typer.echo(f"  PNG:  {result.png_file}")
 
 
 @app.command("dgnss-verify")
@@ -447,16 +551,7 @@ def dgnss_verify_cmd(
             help="Output folder (defaults to project default or <observed>/dgnss_verification).",
         ),
     ] = None,
-    project_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--project-file",
-            "-p",
-            exists=True,
-            dir_okay=False,
-            help="TOML project config file (CLI flags override project values).",
-        ),
-    ] = None,
+    project_file: _ProjectFileOpt = None,
     observed_name: Annotated[
         str | None,
         typer.Option("--observed-name", help="Observed GNSS system label."),
@@ -473,30 +568,12 @@ def dgnss_verify_cmd(
         str | None,
         typer.Option("--reference-ts", help="Reference time system ('GPS' or 'UTC')."),
     ] = None,
-    vessel: Annotated[
-        str | None,
-        typer.Option("--vessel", help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)})."),
-    ] = None,
-    location: Annotated[
-        str | None,
-        typer.Option("--location", help="Mobilization/survey location."),
-    ] = None,
-    project: Annotated[
-        str | None,
-        typer.Option("--project", help="Project name for report header."),
-    ] = None,
-    client: Annotated[
-        str | None,
-        typer.Option("--client", help="Client name for report header."),
-    ] = None,
-    company_logo: Annotated[
-        Path | None,
-        typer.Option("--company-logo", help="Optional path to company logo image."),
-    ] = None,
-    client_logo: Annotated[
-        Path | None,
-        typer.Option("--client-logo", help="Optional path to client logo image."),
-    ] = None,
+    vessel: _VesselOpt = None,
+    location: _LocationOpt = None,
+    project: _ProjectHeaderOpt = None,
+    client: _ClientHeaderOpt = None,
+    company_logo: _CompanyLogoOpt = None,
+    client_logo: _ClientLogoOpt = None,
     histogram: Annotated[
         bool | None,
         typer.Option(
@@ -518,18 +595,9 @@ def dgnss_verify_cmd(
             help="Filter observations outside ±2σ.",
         ),
     ] = None,
-    leap_seconds: Annotated[
-        int | None,
-        typer.Option("--leap-seconds", help="GPS − UTC leap seconds (default 18)."),
-    ] = None,
-    start_time: Annotated[
-        str | None,
-        typer.Option("--start", help="Optional inclusive start timestamp (ISO 8601)."),
-    ] = None,
-    end_time: Annotated[
-        str | None,
-        typer.Option("--end", help="Optional inclusive end timestamp (ISO 8601)."),
-    ] = None,
+    leap_seconds: _LeapSecondsOpt = None,
+    start_time: _StartIsoOpt = None,
+    end_time: _EndIsoOpt = None,
     plot_margin: Annotated[
         float | None,
         typer.Option("--plot-margin", help="Axis margin fraction (default 0.1)."),
@@ -548,36 +616,16 @@ def dgnss_verify_cmd(
             help="Resample Kongsberg (.kmall / .all) position timestamps to whole-second 1 Hz (default True).",
         ),
     ] = None,
-    png: Annotated[
-        bool | None,
-        typer.Option("--png/--no-png", help="Also export high-DPI PNG image."),
-    ] = None,
-    csv: Annotated[
-        bool | None,
-        typer.Option("--csv/--no-csv", help="Export merged verification CSV."),
-    ] = None,
-    html: Annotated[
-        bool | None,
-        typer.Option("--html/--no-html", help="Export interactive Plotly HTML."),
-    ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option(
-            "--offline-html/--cdn-html",
-            help="Bundle Plotly.js inside HTML (offline) vs CDN-linked HTML.",
-        ),
-    ] = None,
+    png: _PngImageOpt = None,
+    csv: _CsvMergedOpt = None,
+    html: _HtmlPlotlyOpt = None,
+    offline_html: _OfflineHtmlOpt = None,
 ) -> None:
     """Verify Observed GNSS against Reference PPP positions (unified static/dynamic/histogram)."""
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("dgnss_verification"))
-
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (
-        out or proj_out or (observed_file.parent / "dgnss_verification")
-    ).resolve()
+    _, defaults = _load_project_defaults(project_file, "dgnss_verification")
+    output_folder = _resolve_output_folder(
+        out, defaults, observed_file.parent / "dgnss_verification"
+    )
 
     config = DgnssVerificationConfig(
         observed_path=observed_file,
@@ -604,7 +652,9 @@ def dgnss_verify_cmd(
         dynamic=bool(_pick(dynamic, defaults, "dynamic", False)),
         include_histogram=bool(_pick(histogram, defaults, "include_histogram", False)),
         plot_margin=float(_pick(plot_margin, defaults, "plot_margin", 0.1)),
-        leap_seconds=int(_pick(leap_seconds, defaults, "leap_seconds", 18)),
+        leap_seconds=int(
+            _pick(leap_seconds, defaults, "leap_seconds", DEFAULT_LEAP_SECONDS)
+        ),
         start_time=start_time,
         end_time=end_time,
         remove_outliers=bool(
@@ -620,23 +670,14 @@ def dgnss_verify_cmd(
         offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
-    try:
-        result = run_dgnss_verification(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_dgnss_verification, config)
+    _print_standard_outputs(
+        result.output_folder,
+        pdf_file=result.pdf_file,
+        html_file=result.html_file,
+        csv_file=result.csv_file,
+        png_file=result.png_file,
     )
-    typer.echo(f"  PDF:  {result.pdf_file}")
-    if result.html_file:
-        typer.echo(f"  HTML: {result.html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV:  {result.csv_file}")
-    if result.png_file:
-        typer.echo(f"  PNG:  {result.png_file}")
 
 
 @app.command("heading-verify")
@@ -676,16 +717,7 @@ def heading_verify_cmd(
             help="Output folder (defaults to project default or <observed>/heading_verification).",
         ),
     ] = None,
-    project_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--project-file",
-            "-p",
-            exists=True,
-            dir_okay=False,
-            help="TOML project config file (CLI flags override project values).",
-        ),
-    ] = None,
+    project_file: _ProjectFileOpt = None,
     baseline: Annotated[
         str | None,
         typer.Option(
@@ -721,30 +753,12 @@ def heading_verify_cmd(
             "--observed-ts", help="Observed heading time system ('UTC' or 'GPS')."
         ),
     ] = None,
-    vessel: Annotated[
-        str | None,
-        typer.Option("--vessel", help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)})."),
-    ] = None,
-    location: Annotated[
-        str | None,
-        typer.Option("--location", help="Mobilization/survey location."),
-    ] = None,
-    project: Annotated[
-        str | None,
-        typer.Option("--project", help="Project name for report header."),
-    ] = None,
-    client: Annotated[
-        str | None,
-        typer.Option("--client", help="Client name for report header."),
-    ] = None,
-    company_logo: Annotated[
-        Path | None,
-        typer.Option("--company-logo", help="Optional path to company logo image."),
-    ] = None,
-    client_logo: Annotated[
-        Path | None,
-        typer.Option("--client-logo", help="Optional path to client logo image."),
-    ] = None,
+    vessel: _VesselOpt = None,
+    location: _LocationOpt = None,
+    project: _ProjectHeaderOpt = None,
+    client: _ClientHeaderOpt = None,
+    company_logo: _CompanyLogoOpt = None,
+    client_logo: _ClientLogoOpt = None,
     dynamic: Annotated[
         bool | None,
         typer.Option("--dynamic/--static", help="Dynamic heading verification mode."),
@@ -756,18 +770,9 @@ def heading_verify_cmd(
             help="Filter GNSS antenna positions outside ±2σ (static mode).",
         ),
     ] = None,
-    leap_seconds: Annotated[
-        int | None,
-        typer.Option("--leap-seconds", help="GPS − UTC leap seconds (default 18)."),
-    ] = None,
-    start_time: Annotated[
-        str | None,
-        typer.Option("--start", help="Optional inclusive start timestamp (ISO 8601)."),
-    ] = None,
-    end_time: Annotated[
-        str | None,
-        typer.Option("--end", help="Optional inclusive end timestamp (ISO 8601)."),
-    ] = None,
+    leap_seconds: _LeapSecondsOpt = None,
+    start_time: _StartIsoOpt = None,
+    end_time: _EndIsoOpt = None,
     kmall_sensor: Annotated[
         str | None,
         typer.Option(
@@ -782,61 +787,19 @@ def heading_verify_cmd(
             help="Resample Kongsberg (.kmall / .all) heading to whole-second 1 Hz (default True).",
         ),
     ] = None,
-    png: Annotated[
-        bool | None,
-        typer.Option("--png/--no-png", help="Also export high-DPI PNG image."),
-    ] = None,
-    csv: Annotated[
-        bool | None,
-        typer.Option("--csv/--no-csv", help="Export merged verification CSV."),
-    ] = None,
-    html: Annotated[
-        bool | None,
-        typer.Option("--html/--no-html", help="Export interactive Plotly HTML."),
-    ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option(
-            "--offline-html/--cdn-html",
-            help="Bundle Plotly.js inside HTML (offline) vs CDN-linked HTML.",
-        ),
-    ] = None,
+    png: _PngImageOpt = None,
+    csv: _CsvMergedOpt = None,
+    html: _HtmlPlotlyOpt = None,
+    offline_html: _OfflineHtmlOpt = None,
 ) -> None:
     """Verify Observed Heading against dual-antenna GNSS PPP True Heading."""
-    proj_cfg: ProjectConfig | None = None
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("heading_verification"))
-
-    resolved_baseline_name = gnss_system
-    resolved_adj = hdg_adjustment
-
-    if baseline is not None:
-        if proj_cfg is None or project_file is None:
-            _console_log("error", "--baseline requires --project-file to be provided.")
-            raise typer.Exit(code=1)
-        matched = proj_cfg.find_baseline(baseline)
-        if matched is None:
-            available = ", ".join(b.name for b in proj_cfg.baselines) or "(none)"
-            _console_log(
-                "error",
-                f"Baseline '{baseline}' not found in {project_file.name}. Available: {available}",
-            )
-            raise typer.Exit(code=1)
-        if resolved_baseline_name is None:
-            resolved_baseline_name = matched.name
-        if resolved_adj is None:
-            resolved_adj = matched.hdg_adjustment_deg
-            _console_log(
-                "info",
-                f"Using baseline '{matched.name}' → heading adjustment {resolved_adj:+.3f}°",
-            )
-
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (
-        out or proj_out or (observed_heading_file.parent / "heading_verification")
-    ).resolve()
+    proj_cfg, defaults = _load_project_defaults(project_file, "heading_verification")
+    resolved_baseline_name, resolved_adj = _resolve_heading_baseline(
+        baseline, proj_cfg, gnss_system, hdg_adjustment
+    )
+    output_folder = _resolve_output_folder(
+        out, defaults, observed_heading_file.parent / "heading_verification"
+    )
 
     config = HeadingVerificationConfig(
         position_antenna_path=position_antenna_file,
@@ -870,7 +833,9 @@ def heading_verify_cmd(
         company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
         client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
         dynamic=bool(_pick(dynamic, defaults, "dynamic", False)),
-        leap_seconds=int(_pick(leap_seconds, defaults, "leap_seconds", 18)),
+        leap_seconds=int(
+            _pick(leap_seconds, defaults, "leap_seconds", DEFAULT_LEAP_SECONDS)
+        ),
         start_time=start_time,
         end_time=end_time,
         remove_outliers=bool(
@@ -886,23 +851,14 @@ def heading_verify_cmd(
         offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
-    try:
-        result = run_heading_verification(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_heading_verification, config)
+    _print_standard_outputs(
+        result.output_folder,
+        pdf_file=result.pdf_file,
+        html_file=result.html_file,
+        csv_file=result.csv_file,
+        png_file=result.png_file,
     )
-    typer.echo(f"  PDF:  {result.pdf_file}")
-    if result.html_file:
-        typer.echo(f"  HTML: {result.html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV:  {result.csv_file}")
-    if result.png_file:
-        typer.echo(f"  PNG:  {result.png_file}")
 
 
 @app.command("system-compare")
@@ -933,16 +889,7 @@ def system_compare_cmd(
             help="Output folder (defaults to project default or <main>/system_comparison).",
         ),
     ] = None,
-    project_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--project-file",
-            "-p",
-            exists=True,
-            dir_okay=False,
-            help="TOML project config file (CLI flags override project values).",
-        ),
-    ] = None,
+    project_file: _ProjectFileOpt = None,
     main_name: Annotated[
         str | None, typer.Option("--main-name", help="Main system label.")
     ] = None,
@@ -987,18 +934,13 @@ def system_compare_cmd(
     ref_val_col: Annotated[
         int | None, typer.Option("--ref-val-col", help="1-based value column.")
     ] = None,
-    vessel: Annotated[
-        str | None,
-        typer.Option("--vessel", help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)})."),
-    ] = None,
+    vessel: _VesselOpt = None,
     location: Annotated[
         str | None, typer.Option("--location", help="Location.")
     ] = None,
-    project: Annotated[
-        str | None, typer.Option("--project", help="Project name.")
-    ] = None,
-    client: Annotated[str | None, typer.Option("--client", help="Client name.")] = None,
-    title: Annotated[str | None, typer.Option("--title", help="Report title.")] = None,
+    project: _ProjectShortOpt = None,
+    client: _ClientShortOpt = None,
+    title: _ReportTitleOpt = None,
     company_logo: Annotated[
         Path | None, typer.Option("--company-logo", help="Company logo image.")
     ] = None,
@@ -1028,21 +970,13 @@ def system_compare_cmd(
     html: Annotated[
         bool | None, typer.Option("--html/--no-html", help="Export interactive HTML.")
     ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option("--offline-html/--cdn-html", help="Offline vs CDN Plotly HTML."),
-    ] = None,
+    offline_html: _OfflineHtmlShortOpt = None,
 ) -> None:
     """Compare any two delimited ASCII/CSV time-series files."""
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("system_comparison"))
-
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (
-        out or proj_out or (main_file.parent / "system_comparison")
-    ).resolve()
+    _, defaults = _load_project_defaults(project_file, "system_comparison")
+    output_folder = _resolve_output_folder(
+        out, defaults, main_file.parent / "system_comparison"
+    )
 
     config = SystemComparisonConfig(
         main_path=main_file,
@@ -1081,7 +1015,9 @@ def system_compare_cmd(
         title=str(_pick(title, defaults, "title", "System Comparison Report")),
         company_logo=_opt_path(_pick(company_logo, defaults, "company_logo", None)),
         client_logo=_opt_path(_pick(client_logo, defaults, "client_logo", None)),
-        leap_seconds=int(_pick(leap_seconds, defaults, "leap_seconds", 18)),
+        leap_seconds=int(
+            _pick(leap_seconds, defaults, "leap_seconds", DEFAULT_LEAP_SECONDS)
+        ),
         start_time=start_time,
         end_time=end_time,
         remove_outliers=bool(
@@ -1093,23 +1029,14 @@ def system_compare_cmd(
         offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
-    try:
-        result = run_system_comparison(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_system_comparison, config)
+    _print_standard_outputs(
+        result.output_folder,
+        pdf_file=result.pdf_file,
+        html_file=result.html_file,
+        csv_file=result.csv_file,
+        png_file=result.png_file,
     )
-    typer.echo(f"  PDF:  {result.pdf_file}")
-    if result.html_file:
-        typer.echo(f"  HTML: {result.html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV:  {result.csv_file}")
-    if result.png_file:
-        typer.echo(f"  PNG:  {result.png_file}")
 
 
 @app.command("weather-plots")
@@ -1131,16 +1058,7 @@ def weather_plots_cmd(
             help="Output folder (defaults to project default or <excel>/weather_plots).",
         ),
     ] = None,
-    project_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--project-file",
-            "-p",
-            exists=True,
-            dir_okay=False,
-            help="TOML project config file (CLI flags override project values).",
-        ),
-    ] = None,
+    project_file: _ProjectFileOpt = None,
     sheet: Annotated[
         str | None,
         typer.Option("--sheet", help="Excel worksheet name (default 'BOL-Weather')."),
@@ -1160,14 +1078,9 @@ def weather_plots_cmd(
         str | None,
         typer.Option("--end", help="Optional inclusive end date (YYYY-MM-DD)."),
     ] = None,
-    vessel: Annotated[
-        str | None,
-        typer.Option("--vessel", help=f"Vessel name (e.g. {', '.join(VESSEL_LIST)})."),
-    ] = None,
-    project: Annotated[
-        str | None, typer.Option("--project", help="Project name.")
-    ] = None,
-    client: Annotated[str | None, typer.Option("--client", help="Client name.")] = None,
+    vessel: _VesselOpt = None,
+    project: _ProjectShortOpt = None,
+    client: _ClientShortOpt = None,
     palette: Annotated[
         str | None,
         typer.Option("--palette", help="Matplotlib colormap name (default 'inferno')."),
@@ -1187,19 +1100,13 @@ def weather_plots_cmd(
         bool | None,
         typer.Option("--html/--no-html", help="Export interactive HTML dashboard."),
     ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option("--offline-html/--cdn-html", help="Offline vs CDN Plotly HTML."),
-    ] = None,
+    offline_html: _OfflineHtmlShortOpt = None,
 ) -> None:
     """Generate wind roses, Wind Force Shares, sea state, temp/pressure, and wind speed plots from BOL .xlsx."""
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("weather_plots"))
-
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (out or proj_out or (excel_file.parent / "weather_plots")).resolve()
+    _, defaults = _load_project_defaults(project_file, "weather_plots")
+    output_folder = _resolve_output_folder(
+        out, defaults, excel_file.parent / "weather_plots"
+    )
 
     config = WeatherPlotsConfig(
         excel_path=excel_file,
@@ -1222,24 +1129,14 @@ def weather_plots_cmd(
         offline_html=bool(_pick(offline_html, defaults, "offline_html", True)),
     )
 
-    try:
-        result = run_weather_plots(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_weather_plots, config)
+    _print_standard_outputs(
+        result.output_folder,
+        pdf_file=result.pdf_file,
+        html_file=result.html_file,
+        csv_file=result.csv_file,
+        png_files=result.png_files,
     )
-    if result.pdf_file:
-        typer.echo(f"  PDF:  {result.pdf_file}")
-    if result.html_file:
-        typer.echo(f"  HTML: {result.html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV:  {result.csv_file}")
-    if result.png_files:
-        typer.echo(f"  PNGs ({len(result.png_files)}): {result.png_files[0]}")
 
 
 @app.command("mbes-extract")
@@ -1355,16 +1252,9 @@ def kmall_extract_cmd(
         save_motion_html=motion_html,
         offline_html=offline_html,
     )
-    try:
-        result = run_kmall_extractor(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
+    result = _execute_cli_tool(run_kmall_extractor, config)
 
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
-    )
+    _print_standard_outputs(result.output_folder)
     typer.echo(f"  SVP files:      {len(result.svp_files)}")
     typer.echo(f"  Position files: {len(result.position_files)}")
     typer.echo(f"  Heading files:  {len(result.heading_files)}")
@@ -1492,17 +1382,8 @@ def timeseries_qc_cmd(
             help="Include value distribution histograms.",
         ),
     ] = None,
-    csv: Annotated[
-        bool | None,
-        typer.Option("--csv/--no-csv", help="Export summary statistics CSV."),
-    ] = None,
-    offline_html: Annotated[
-        bool | None,
-        typer.Option(
-            "--offline-html/--cdn-html",
-            help="Bundle Plotly.js inside HTML (offline) vs CDN-linked HTML.",
-        ),
-    ] = None,
+    csv: _CsvSummaryOpt = None,
+    offline_html: _OfflineHtmlOpt = None,
     header_row: Annotated[
         int | None,
         typer.Option("--header-row", help="1-based header row (0 = no header)."),
@@ -1532,15 +1413,10 @@ def timeseries_qc_cmd(
     ] = None,
 ) -> None:
     """Interactive Data QC for any ASCII/CSV time-series file with statistics, limits, and HTML plot."""
-    from datetime import datetime as _dt
-
-    defaults: dict[str, Any] = {}
-    if project_file is not None:
-        proj_cfg = ProjectConfig.load(project_file)
-        defaults.update(proj_cfg.get_tool_settings("timeseries_qc"))
-
-    proj_out = _opt_path(defaults.get("output_folder"))
-    output_folder = (out or proj_out or (input_path.parent / "qc_output")).resolve()
+    _, defaults = _load_project_defaults(project_file, "timeseries_qc")
+    output_folder = _resolve_output_folder(
+        out, defaults, input_path.parent / "qc_output"
+    )
 
     raw_layout = str(_pick(layout, defaults, "layout_mode", "Stacked")).strip()
     layout_mode: LayoutMode = (
@@ -1551,31 +1427,10 @@ def timeseries_qc_cmd(
     if columns is not None and columns.strip():
         col_tuple = tuple(c.strip() for c in columns.split(",") if c.strip())
 
-    try:
-        start_dt = _dt.fromisoformat(start) if start else None
-        end_dt = _dt.fromisoformat(end) if end else None
-    except ValueError as exc:
-        _console_log("error", f"Invalid ISO-8601 timestamp: {exc}")
-        raise typer.Exit(code=1) from exc
-
-    resolved_lower = (
-        lower_limit
-        if lower_limit is not None
-        else (
-            float(defaults["lower_limit"])
-            if defaults.get("lower_limit") not in (None, "")
-            else None
-        )
-    )
-    resolved_upper = (
-        upper_limit
-        if upper_limit is not None
-        else (
-            float(defaults["upper_limit"])
-            if defaults.get("upper_limit") not in (None, "")
-            else None
-        )
-    )
+    start_dt = _parse_optional_iso_datetime(start)
+    end_dt = _parse_optional_iso_datetime(end)
+    resolved_lower = _pick_optional_float(lower_limit, defaults, "lower_limit")
+    resolved_upper = _pick_optional_float(upper_limit, defaults, "upper_limit")
 
     config = TimeSeriesQcConfig(
         input_path=input_path,
@@ -1607,19 +1462,12 @@ def timeseries_qc_cmd(
         client_name=str(defaults.get("client_name") or ""),
     )
 
-    try:
-        result = run_timeseries_qc(config, log=_console_log)
-    except Exception as exc:
-        _console_log("error", str(exc))
-        raise typer.Exit(code=1) from exc
-
-    typer.echo("")
-    typer.secho(
-        f"Output folder: {result.output_folder}", fg=typer.colors.CYAN, bold=True
+    result = _execute_cli_tool(run_timeseries_qc, config)
+    _print_standard_outputs(
+        result.output_folder,
+        html_file=result.html_file,
+        csv_file=result.csv_file,
     )
-    typer.echo(f"  HTML: {result.html_file}")
-    if result.csv_file:
-        typer.echo(f"  CSV:  {result.csv_file}")
 
 
 @project_app.command("import-setup")

@@ -11,7 +11,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.axes import Axes
 from matplotlib.dates import DateFormatter
 from matplotlib.figure import Figure
 from plotly.subplots import make_subplots
@@ -31,19 +31,22 @@ from fgmg_survey_toolkit.core.reporting import (
     A4_INCHES,
     COLOR_SV,
     COLOR_TEMP,
-    DPI_DEFAULT,
     FACECOLOR_DEFAULT,
     GRID_COLOR,
     add_optional_logos,
+    add_styled_mpl_table,
     build_pdf_metadata,
+    build_report_suptitle,
+    build_styled_plotly_table,
     escape_plotly_html,
     make_timestamp_prefix,
+    save_matplotlib_figure_outputs,
 )
 from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
-    deduplicate_and_sort_timestamps,
     filter_time_window,
+    merge_aligned_timestamps,
     remove_outliers_sigma,
 )
 
@@ -209,62 +212,22 @@ def compute_heading_stats(
     )
 
 
-def make_heading_figure(
+def _report_title(config: HeadingVerificationConfig) -> str:
+    return f"Dynamic {config.title}" if config.dynamic else config.title
+
+
+def _plot_absolute_heading_panel(
+    ax_abs: Axes,
+    times: np.ndarray,
     merged_df: pd.DataFrame,
     stats: HeadingStats,
     config: HeadingVerificationConfig,
-    *,
-    log: LogCallback | None = None,
-) -> Figure:
-    """Create a full A4 Matplotlib Figure for Heading Verification (True vs Observed & C−O)."""
-    report_title = f"Dynamic {config.title}" if config.dynamic else config.title
-
-    left_lines = [f"Vessel: {config.vessel}"]
-    if config.location.strip():
-        left_lines.append(f"Location: {config.location.strip()}")
-    left_lines.append(f"\nTrue Heading System: {config.gnss_system_name}")
-    left_lines.append(f"Observed Heading System: {config.hdg_system_name}")
-    left_lines.append(
-        f"\nGNSS Antenna Heading Adjustment: {stats.heading_adjustment_deg:+.3f}°"
-    )
-    title_left = "\n".join(left_lines)
-
-    title_right = (
-        f"Start Logging: {stats.start_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n"
-        f"End Logging: {stats.end_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n\n"
-        f"Total Observations: {stats.observations_count} at {stats.frequency_hz:.1f} Hz\n\n"
-        f"Meridian Convergence: {stats.mean_convergence_deg:.3f}°"
-    )
-
-    sup_parts = [report_title]
-    if config.project_name.strip():
-        sup_parts.append(config.project_name.strip())
-    if config.client_name.strip():
-        sup_parts.append(config.client_name.strip())
-    super_title = "\n\n".join(sup_parts)
-
-    fig, (ax_abs, ax_delta) = plt.subplots(
-        2, 1, figsize=A4_INCHES, constrained_layout=False
-    )
-    fig.subplots_adjust(left=0.10, right=0.90, top=0.76, bottom=0.15, hspace=0.62)
-    fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
-
-    for ax in (ax_abs, ax_delta):
-        ax.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax.set_facecolor(FACECOLOR_DEFAULT)
-        ax.tick_params(labelcolor="black", labelsize=7)
-        ax.set_xlabel(f"Time ({stats.time_system_label})", fontsize=7)
-        ax.xaxis.set_major_formatter(DateFormatter("%H:%M"))
-
-    ax_abs.set_title(title_left, loc="left", fontsize=8, y=1.14, pad=0)
-    ax_abs.set_title(title_right, loc="right", fontsize=8, y=1.14, pad=0)
+) -> None:
     ax_abs.set_title(
         f"True Heading ({config.gnss_system_name}) and Observed Heading ({config.hdg_system_name})",
         fontsize=7,
         pad=10,
     )
-
-    times = merged_df["Datetime"].to_numpy()
     ax_abs.plot(
         times,
         merged_df["AZIMUTH"].to_numpy(),
@@ -291,7 +254,6 @@ def make_heading_figure(
     ):
         ax_abs.set_ylim(config.yaxis_min_abs, config.yaxis_max_abs)
 
-    # Absolute Heading table
     tbl_cols = ("Description", "Mean (°)", "SD (±2σ 95%) (°)")
     if config.dynamic:
         abs_rows = [
@@ -311,19 +273,24 @@ def make_heading_figure(
                 f"{stats.obs_sd2_deg:.2f}",
             ],
         ]
-    table_abs = ax_abs.table(
-        cellText=abs_rows,
-        colLabels=tbl_cols,
-        loc="bottom",
-        colColours=["#6788b1"] * 3,
-        cellLoc="center",
-        colWidths=[0.50, 0.25, 0.25],
+    add_styled_mpl_table(
+        ax_abs,
+        cell_text=abs_rows,
+        col_labels=tbl_cols,
+        col_widths=[0.50, 0.25, 0.25],
         bbox=(0.0, -0.41, 1.0, 0.27),
+        row_loc="left",
+        font_size=7,
     )
-    table_abs.auto_set_font_size(False)
-    table_abs.set_fontsize(7)
 
-    # Bottom subplot: C-O Difference
+
+def _plot_co_difference_panel(
+    ax_delta: Axes,
+    times: np.ndarray,
+    merged_df: pd.DataFrame,
+    stats: HeadingStats,
+    config: HeadingVerificationConfig,
+) -> None:
     ax_delta.plot(
         times,
         merged_df["C-O"].to_numpy(),
@@ -347,6 +314,7 @@ def make_heading_figure(
     ):
         ax_delta.set_ylim(config.yaxis_min_delta, config.yaxis_max_delta)
 
+    tbl_cols = ("Description", "Mean (°)", "SD (±2σ 95%) (°)")
     delta_row = [
         [
             "C−O (Calculated − Observed)",
@@ -354,17 +322,69 @@ def make_heading_figure(
             f"{stats.co_sd2_deg:.2f}",
         ]
     ]
-    table_delta = ax_delta.table(
-        cellText=delta_row,
-        colLabels=tbl_cols,
-        loc="bottom",
-        colColours=["#6788b1"] * 3,
-        cellLoc="center",
-        colWidths=[0.50, 0.25, 0.25],
+    add_styled_mpl_table(
+        ax_delta,
+        cell_text=delta_row,
+        col_labels=tbl_cols,
+        col_widths=[0.50, 0.25, 0.25],
         bbox=(0.0, -0.34, 1.0, 0.19),
+        row_loc="left",
+        font_size=7,
     )
-    table_delta.auto_set_font_size(False)
-    table_delta.set_fontsize(7)
+
+
+def make_heading_figure(
+    merged_df: pd.DataFrame,
+    stats: HeadingStats,
+    config: HeadingVerificationConfig,
+    *,
+    log: LogCallback | None = None,
+) -> Figure:
+    """Create a full A4 Matplotlib Figure for Heading Verification (True vs Observed & C−O)."""
+    report_title = _report_title(config)
+
+    left_lines = [f"Vessel: {config.vessel}"]
+    if config.location.strip():
+        left_lines.append(f"Location: {config.location.strip()}")
+    left_lines.append(f"\nTrue Heading System: {config.gnss_system_name}")
+    left_lines.append(f"Observed Heading System: {config.hdg_system_name}")
+    left_lines.append(
+        f"\nGNSS Antenna Heading Adjustment: {stats.heading_adjustment_deg:+.3f}°"
+    )
+    title_left = "\n".join(left_lines)
+
+    title_right = (
+        f"Start Logging: {stats.start_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n"
+        f"End Logging: {stats.end_time.strftime('%Y-%m-%d %H:%M:%S')} {stats.time_system_label}\n\n"
+        f"Total Observations: {stats.observations_count} at {stats.frequency_hz:.1f} Hz\n\n"
+        f"Meridian Convergence: {stats.mean_convergence_deg:.3f}°"
+    )
+
+    super_title = build_report_suptitle(
+        report_title,
+        project_name=config.project_name,
+        client_name=config.client_name,
+    )
+
+    fig, (ax_abs, ax_delta) = plt.subplots(
+        2, 1, figsize=A4_INCHES, constrained_layout=False
+    )
+    fig.subplots_adjust(left=0.10, right=0.90, top=0.76, bottom=0.15, hspace=0.62)
+    fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
+
+    for ax in (ax_abs, ax_delta):
+        ax.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
+        ax.set_facecolor(FACECOLOR_DEFAULT)
+        ax.tick_params(labelcolor="black", labelsize=7)
+        ax.set_xlabel(f"Time ({stats.time_system_label})", fontsize=7)
+        ax.xaxis.set_major_formatter(DateFormatter("%H:%M"))
+
+    ax_abs.set_title(title_left, loc="left", fontsize=8, y=1.14, pad=0)
+    ax_abs.set_title(title_right, loc="right", fontsize=8, y=1.14, pad=0)
+
+    times = merged_df["Datetime"].to_numpy()
+    _plot_absolute_heading_panel(ax_abs, times, merged_df, stats, config)
+    _plot_co_difference_panel(ax_delta, times, merged_df, stats, config)
 
     ax_delta.annotate(
         f"Position antenna file: {config.position_antenna_path.name}\n"
@@ -388,39 +408,12 @@ def make_heading_figure(
     return fig
 
 
-def make_heading_plotly_figure(
+def _add_heading_summary_table(
+    fig: go.Figure,
     merged_df: pd.DataFrame,
     stats: HeadingStats,
     config: HeadingVerificationConfig,
-) -> go.Figure:
-    """Build a WebGL-accelerated interactive Plotly HTML report for Heading Verification."""
-    report_title = f"Dynamic {config.title}" if config.dynamic else config.title
-    subtitle = (
-        f"True: {config.gnss_system_name} vs. Observed: {config.hdg_system_name} | "
-        f"Vessel: {config.vessel} | "
-        f"Adj: {stats.heading_adjustment_deg:+.3f}° | "
-        f"Conv: {stats.mean_convergence_deg:.3f}° | "
-        f"C−O Mean: {stats.co_mean_deg:+.3f}° (±{stats.co_sd2_deg:.3f}° 2σ)"
-    )
-
-    fig = make_subplots(
-        rows=3,
-        cols=1,
-        shared_xaxes=True,
-        specs=[
-            [{"type": "table"}],
-            [{"type": "xy"}],
-            [{"type": "xy"}],
-        ],
-        row_heights=[0.18, 0.41, 0.41],
-        vertical_spacing=0.08,
-        subplot_titles=(
-            "Verification Summary",
-            f"True Heading ({config.gnss_system_name}) vs. Observed Heading ({config.hdg_system_name})",
-            "C−O Difference (Calculated True − Observed)",
-        ),
-    )
-
+) -> None:
     headers = [
         "Description",
         "Mean (°)",
@@ -456,23 +449,46 @@ def make_heading_plotly_figure(
         ],
     ]
     fig.add_trace(
-        go.Table(
-            header={
-                "values": headers,
-                "fill_color": "#012f66",
-                "font": {"color": "white", "size": 11},
-                "align": "center",
-            },
-            cells={
-                "values": cells,
-                "fill_color": "#f8f9fa",
-                "font": {"size": 11},
-                "align": "center",
-            },
-        ),
+        build_styled_plotly_table(headers, cells),
         row=1,
         col=1,
     )
+
+
+def make_heading_plotly_figure(
+    merged_df: pd.DataFrame,
+    stats: HeadingStats,
+    config: HeadingVerificationConfig,
+) -> go.Figure:
+    """Build a WebGL-accelerated interactive Plotly HTML report for Heading Verification."""
+    report_title = _report_title(config)
+    subtitle = (
+        f"True: {config.gnss_system_name} vs. Observed: {config.hdg_system_name} | "
+        f"Vessel: {config.vessel} | "
+        f"Adj: {stats.heading_adjustment_deg:+.3f}° | "
+        f"Conv: {stats.mean_convergence_deg:.3f}° | "
+        f"C−O Mean: {stats.co_mean_deg:+.3f}° (±{stats.co_sd2_deg:.3f}° 2σ)"
+    )
+
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        specs=[
+            [{"type": "table"}],
+            [{"type": "xy"}],
+            [{"type": "xy"}],
+        ],
+        row_heights=[0.18, 0.41, 0.41],
+        vertical_spacing=0.08,
+        subplot_titles=(
+            "Verification Summary",
+            f"True Heading ({config.gnss_system_name}) vs. Observed Heading ({config.hdg_system_name})",
+            "C−O Difference (Calculated True − Observed)",
+        ),
+    )
+
+    _add_heading_summary_table(fig, merged_df, stats, config)
 
     fig.add_trace(
         go.Scattergl(
@@ -533,26 +549,13 @@ def make_heading_plotly_figure(
     return fig
 
 
-def run_heading_verification(
+def _load_gnss_baseline(
     config: HeadingVerificationConfig,
     *,
     log: LogCallback | None = None,
     progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
-) -> HeadingVerificationResult:
-    """Execute dual-antenna GNSS Heading Verification and export PDF, PNG, CSV, and HTML."""
-    check_cancelled(cancel_event)
-
-    if config.heading_adjustment_deg == 0.0:
-        emit_log(
-            log,
-            "warning",
-            "Antenna Heading adjustment is 0.000° — verify baseline setup!",
-        )
-
-    out_dir = Path(config.output_folder)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     df_pos = read_gnss_position_file(
         config.position_antenna_path,
         role="Position_Antenna",
@@ -583,27 +586,16 @@ def run_heading_verification(
     if progress:
         progress(50)
 
-    df_pos_clean = deduplicate_and_sort_timestamps(
-        df_pos, label=config.position_antenna_path.name, log=log
-    )
-    df_vec_clean = deduplicate_and_sort_timestamps(
-        df_vec, label=config.vector_antenna_path.name, log=log
-    )
-    gnss_merged = (
-        pd.merge(
-            df_pos_clean,
-            df_vec_clean,
-            on="Datetime",
-            how="inner",
-            validate="one_to_one",
-        )
-        .sort_values("Datetime", kind="mergesort")
-        .reset_index(drop=True)
-    )
-    if gnss_merged.empty:
-        raise ValueError(
+    gnss_merged = merge_aligned_timestamps(
+        df_pos,
+        df_vec,
+        left_label=config.position_antenna_path.name,
+        right_label=config.vector_antenna_path.name,
+        empty_message=(
             "Position Antenna and Vector Antenna input files have no overlapping timestamps."
-        )
+        ),
+        log=log,
+    )
 
     if (
         "UTMZONE_Position_Antenna" in gnss_merged.columns
@@ -622,7 +614,16 @@ def run_heading_verification(
             "Position Antenna file must include geographic coordinates (Lat/Lon) "
             "to compute meridian convergence (use NRCAN .pos, Inertial Explorer, or POS MV)."
         )
+    return gnss_merged, df_hdg
 
+
+def _compute_heading_comparison_df(
+    gnss_merged: pd.DataFrame,
+    df_hdg: pd.DataFrame,
+    config: HeadingVerificationConfig,
+    *,
+    log: LogCallback | None = None,
+) -> tuple[pd.DataFrame, str, int]:
     df_hdg_aligned, gnss_aligned, ts_label = align_time_systems(
         df_hdg,
         config.observed_hdg_time_system,
@@ -667,25 +668,17 @@ def run_heading_verification(
                     "All GNSS observations were removed by outlier filtering."
                 )
 
-    df_hdg_clean = deduplicate_and_sort_timestamps(
-        df_hdg_aligned, label=config.observed_heading_path.name, log=log
-    )
-    merged = (
-        pd.merge(
-            gnss_aligned,
-            df_hdg_clean,
-            on="Datetime",
-            how="inner",
-            validate="one_to_one",
-        )
-        .sort_values("Datetime", kind="mergesort")
-        .reset_index(drop=True)
-    )
-    if merged.empty:
-        raise ValueError(
+    merged = merge_aligned_timestamps(
+        gnss_aligned,
+        df_hdg_aligned,
+        left_label="GNSS baseline",
+        right_label=config.observed_heading_path.name,
+        empty_message=(
             "GNSS baseline and Observed Heading files have no overlapping timestamps. "
             "Check the configured time systems (UTC vs GPS) and leap seconds."
-        )
+        ),
+        log=log,
+    )
 
     grid_bearing = calculate_grid_bearing(
         merged["UTM_EASTING_Position_Antenna"].to_numpy(),
@@ -705,6 +698,41 @@ def run_heading_verification(
     merged["HEADING_ADJUSTMENT"] = float(config.heading_adjustment_deg)
     merged["AZIMUTH"] = azimuth
     merged["C-O"] = co_diff
+    return merged, ts_label, outliers_removed
+
+
+def run_heading_verification(
+    config: HeadingVerificationConfig,
+    *,
+    log: LogCallback | None = None,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> HeadingVerificationResult:
+    """Execute dual-antenna GNSS Heading Verification and export PDF, PNG, CSV, and HTML."""
+    check_cancelled(cancel_event)
+
+    if config.heading_adjustment_deg == 0.0:
+        emit_log(
+            log,
+            "warning",
+            "Antenna Heading adjustment is 0.000° — verify baseline setup!",
+        )
+
+    out_dir = Path(config.output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    gnss_merged, df_hdg = _load_gnss_baseline(
+        config,
+        log=log,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
+    merged, ts_label, outliers_removed = _compute_heading_comparison_df(
+        gnss_merged,
+        df_hdg,
+        config,
+        log=log,
+    )
 
     if progress:
         progress(65)
@@ -727,7 +755,7 @@ def run_heading_verification(
 
     now = datetime.now()
     timestamp = make_timestamp_prefix(now)
-    report_title = f"Dynamic {config.title}" if config.dynamic else config.title
+    report_title = _report_title(config)
     pdf_metadata = build_pdf_metadata(
         vessel=config.vessel,
         title=report_title,
@@ -735,20 +763,17 @@ def run_heading_verification(
     )
 
     pdf_path = out_dir / f"{timestamp}_Heading_Verification_Report.pdf"
-    png_path: Path | None = None
 
     fig = make_heading_figure(merged, stats, config, log=log)
-    try:
-        if config.save_png:
-            png_path = pdf_path.with_suffix(".png")
-            fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            emit_log(log, "info", f"Saved PNG: {png_path.name}")
-
-        with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
-            pp.savefig(fig, dpi=DPI_DEFAULT)
-        emit_log(log, "success", f"Saved Heading PDF: {pdf_path}")
-    finally:
-        plt.close(fig)
+    png_path = save_matplotlib_figure_outputs(
+        fig,
+        pdf_path,
+        pdf_metadata=pdf_metadata,
+        save_png=config.save_png,
+    )
+    if png_path is not None:
+        emit_log(log, "info", f"Saved PNG: {png_path.name}")
+    emit_log(log, "success", f"Saved Heading PDF: {pdf_path}")
 
     if progress:
         progress(80)

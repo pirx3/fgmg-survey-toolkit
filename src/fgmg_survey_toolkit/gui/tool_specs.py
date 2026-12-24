@@ -65,6 +65,27 @@ ParamKind = Literal[
     "column_multi_select",
 ]
 
+_IMAGE_FILE_FILTER = "Images (*.png *.jpg *.jpeg);;All Files (*)"
+_SVP_FILE_FILTER = (
+    "SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)"
+)
+_DEFAULT_LEAP_SECONDS = 18
+_INHERITED_PROJECT_HELP = "Inherited from Project Settings (override here if needed)."
+_BASE_PROJECT_EXCLUDE = frozenset(
+    {
+        "output_folder",
+        "vessel",
+        "project_name",
+        "client_name",
+    }
+)
+_LOGO_PROJECT_EXCLUDE = _BASE_PROJECT_EXCLUDE | frozenset(
+    {"company_logo", "client_logo"}
+)
+_TIMED_REPORT_PROJECT_EXCLUDE = _LOGO_PROJECT_EXCLUDE | frozenset(
+    {"location", "leap_seconds", "start_time", "end_time"}
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ParamSpec:
@@ -99,7 +120,6 @@ class ToolRunOutput:
     primary_html: Path | None = None
     primary_map: Path | None = None
     primary_runtime_html: Path | None = None
-    primary_csv: Path | None = None
 
 
 ToolRunner = Callable[
@@ -119,17 +139,7 @@ class ToolSpec:
     params: tuple[ParamSpec, ...]
     runner: ToolRunner
     project_exclude: frozenset[str] = field(
-        default_factory=lambda: frozenset(
-            {
-                "input_path",
-                "output_folder",
-                "vessel",
-                "project_name",
-                "client_name",
-                "company_logo",
-                "client_logo",
-            }
-        )
+        default_factory=lambda: _LOGO_PROJECT_EXCLUDE | frozenset({"input_path"})
     )
 
 
@@ -140,23 +150,195 @@ def _opt_path(raw: Any) -> Path | None:
     return Path(text) if text else None
 
 
+def _require_path(values: dict[str, Any], key: str, message: str) -> Path:
+    path = _opt_path(values.get(key))
+    if path is None:
+        raise ValueError(message)
+    return path
+
+
+def _opt_positive_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    val = float(raw)
+    return val if val > 0 else None
+
+
+def _project_metadata_params(
+    *,
+    include_location: bool = False,
+    inherited_help: bool = True,
+    location_placeholder: str = "",
+    project_placeholder: str = "",
+    client_placeholder: str = "",
+) -> tuple[ParamSpec, ...]:
+    help_text = _INHERITED_PROJECT_HELP if inherited_help else ""
+    params: list[ParamSpec] = [
+        ParamSpec(
+            name="vessel",
+            label="Vessel",
+            kind="enum",
+            default=VESSEL_LIST[0],
+            choices=VESSEL_LIST,
+            advanced=True,
+            help_text=help_text,
+        ),
+    ]
+    if include_location:
+        params.append(
+            ParamSpec(
+                name="location",
+                label="Location",
+                kind="str",
+                default="",
+                advanced=True,
+                placeholder=location_placeholder,
+                help_text=help_text,
+            )
+        )
+    params.extend(
+        (
+            ParamSpec(
+                name="project_name",
+                label="Project Name",
+                kind="str",
+                default="",
+                advanced=True,
+                placeholder=project_placeholder,
+                help_text=help_text,
+            ),
+            ParamSpec(
+                name="client_name",
+                label="Client Name",
+                kind="str",
+                default="",
+                advanced=True,
+                placeholder=client_placeholder,
+                help_text=help_text,
+            ),
+        )
+    )
+    return tuple(params)
+
+
+def _logo_params(
+    *,
+    company_placeholder: str = "",
+    client_placeholder: str = "",
+) -> tuple[ParamSpec, ...]:
+    return (
+        ParamSpec(
+            name="company_logo",
+            label="Company Logo",
+            kind="file",
+            default="",
+            advanced=True,
+            file_filter=_IMAGE_FILE_FILTER,
+            placeholder=company_placeholder,
+        ),
+        ParamSpec(
+            name="client_logo",
+            label="Client Logo",
+            kind="file",
+            default="",
+            advanced=True,
+            file_filter=_IMAGE_FILE_FILTER,
+            placeholder=client_placeholder,
+        ),
+    )
+
+
+def _standard_export_params(
+    *,
+    csv_label: str = "Export Merged CSV",
+    png_label: str = "Export High-DPI PNG",
+) -> tuple[ParamSpec, ...]:
+    return (
+        ParamSpec(
+            name="save_html",
+            label="Interactive Plotly HTML",
+            kind="bool",
+            default=True,
+        ),
+        ParamSpec(
+            name="save_csv",
+            label=csv_label,
+            kind="bool",
+            default=True,
+        ),
+        ParamSpec(
+            name="save_png",
+            label=png_label,
+            kind="bool",
+            default=False,
+        ),
+    )
+
+
+def _time_filter_params(
+    *,
+    start_name: str = "start_time",
+    end_name: str = "end_time",
+    start_label: str = "Start Time Filter",
+    end_label: str = "End Time Filter",
+    persist: bool = True,
+) -> tuple[ParamSpec, ...]:
+    return (
+        ParamSpec(
+            name=start_name,
+            label=start_label,
+            kind="datetime",
+            default=None,
+            advanced=True,
+            persist=persist,
+        ),
+        ParamSpec(
+            name=end_name,
+            label=end_label,
+            kind="datetime",
+            default=None,
+            advanced=True,
+            persist=persist,
+        ),
+    )
+
+
+def _offline_html_param(*, help_text: str = "") -> ParamSpec:
+    return ParamSpec(
+        name="offline_html",
+        label="Offline Self-Contained HTML",
+        kind="bool",
+        default=True,
+        advanced=True,
+        help_text=help_text,
+    )
+
+
+def _leap_seconds_param() -> ParamSpec:
+    return ParamSpec(
+        name="leap_seconds",
+        label="Leap Seconds (GPS − UTC)",
+        kind="int",
+        default=_DEFAULT_LEAP_SECONDS,
+        advanced=True,
+        min_value=0,
+        max_value=60,
+    )
+
+
 def _run_svp_report_tool(
     values: dict[str, Any],
     log: LogCallback,
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    input_path = _opt_path(values.get("input_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if input_path is None:
-        raise ValueError("Please select an input SVP file or folder.")
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
-
-    max_depth_val = values.get("max_depth")
-    max_depth: float | None = None
-    if max_depth_val is not None and float(max_depth_val) > 0:
-        max_depth = float(max_depth_val)
+    input_path = _require_path(
+        values, "input_path", "Please select an input SVP file or folder."
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
+    max_depth = _opt_positive_float(values.get("max_depth"))
 
     config = SvpReportConfig(
         input_path=input_path,
@@ -192,7 +374,6 @@ def _run_svp_report_tool(
         primary_pdf=result.pdf_files[0] if result.pdf_files else None,
         primary_html=result.html_files[0] if result.html_files else None,
         primary_map=result.map_html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -211,7 +392,7 @@ SVP_REPORT_TOOL = ToolSpec(
             label="Input SVP / MBES File or Folder",
             kind="path_file_or_dir",
             required=True,
-            file_filter="SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)",
+            file_filter=_SVP_FILE_FILTER,
             placeholder="Select a single .unb/.asvp/.s01/.m1/.kmall/.all file or a folder of casts...",
             help_text="Accepts a single cast/.kmall/.all file or a folder searched recursively.",
         ),
@@ -222,32 +403,9 @@ SVP_REPORT_TOOL = ToolSpec(
             required=True,
             placeholder="Select folder for PDF, CSV, HTML, and PNG outputs...",
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-            placeholder="e.g. F279342 NESIC-TA6-CRS",
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-            placeholder="e.g. ASN",
-            help_text="Inherited from Project Settings (override here if needed).",
+        *_project_metadata_params(
+            project_placeholder="e.g. F279342 NESIC-TA6-CRS",
+            client_placeholder="e.g. ASN",
         ),
         ParamSpec(
             name="save_html",
@@ -283,23 +441,9 @@ SVP_REPORT_TOOL = ToolSpec(
             default=False,
         ),
         # Advanced options
-        ParamSpec(
-            name="company_logo",
-            label="Company Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-            placeholder="Optional company logo image...",
-        ),
-        ParamSpec(
-            name="client_logo",
-            label="Client Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-            placeholder="Optional client logo image...",
+        *_logo_params(
+            company_placeholder="Optional company logo image...",
+            client_placeholder="Optional client logo image...",
         ),
         ParamSpec(
             name="title",
@@ -324,13 +468,8 @@ SVP_REPORT_TOOL = ToolSpec(
             min_value=0.0,
             max_value=12000.0,
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-            help_text="Embeds Plotly.js so HTML opens without internet access.",
+        _offline_html_param(
+            help_text="Embeds Plotly.js so HTML opens without internet access."
         ),
     ),
     runner=_run_svp_report_tool,
@@ -343,20 +482,16 @@ def _run_svp_comparison_tool(
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    primary_path = _opt_path(values.get("primary_path"))
-    secondary_path = _opt_path(values.get("secondary_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if primary_path is None:
-        raise ValueError("Please select a Primary SVP file.")
-    if secondary_path is None:
-        raise ValueError("Please select a Secondary SVP file.")
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
-
-    max_depth_val = values.get("max_depth")
-    max_depth: float | None = None
-    if max_depth_val is not None and float(max_depth_val) > 0:
-        max_depth = float(max_depth_val)
+    primary_path = _require_path(
+        values, "primary_path", "Please select a Primary SVP file."
+    )
+    secondary_path = _require_path(
+        values, "secondary_path", "Please select a Secondary SVP file."
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
+    max_depth = _opt_positive_float(values.get("max_depth"))
 
     config = SvpComparisonConfig(
         primary_path=primary_path,
@@ -392,7 +527,6 @@ def _run_svp_comparison_tool(
         ),
         primary_pdf=result.pdf_file,
         primary_html=result.html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -410,7 +544,7 @@ SVP_COMPARISON_TOOL = ToolSpec(
             label="Primary SVP File",
             kind="file",
             required=True,
-            file_filter="SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)",
+            file_filter=_SVP_FILE_FILTER,
             placeholder="Select Primary/Reference cast (.unb, .asvp, .s01, .m1, .kmall, .all)...",
         ),
         ParamSpec(
@@ -418,7 +552,7 @@ SVP_COMPARISON_TOOL = ToolSpec(
             label="Secondary SVP File",
             kind="file",
             required=True,
-            file_filter="SVP / Kongsberg MBES Files (*.unb *.asvp *.s01 *.m1 *.kmall *.all);;All Files (*)",
+            file_filter=_SVP_FILE_FILTER,
             placeholder="Select Secondary/Observed cast (.unb, .asvp, .s01, .m1, .kmall, .all)...",
         ),
         ParamSpec(
@@ -428,32 +562,9 @@ SVP_COMPARISON_TOOL = ToolSpec(
             required=True,
             placeholder="Select folder for PDF, CSV, HTML, and PNG outputs...",
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-            placeholder="e.g. National Seagrass Mapping",
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-            placeholder="e.g. ISPRA",
-            help_text="Inherited from Project Settings (override here if needed).",
+        *_project_metadata_params(
+            project_placeholder="e.g. National Seagrass Mapping",
+            client_placeholder="e.g. ISPRA",
         ),
         ParamSpec(
             name="plot_residuals",
@@ -461,42 +572,11 @@ SVP_COMPARISON_TOOL = ToolSpec(
             kind="bool",
             default=True,
         ),
-        ParamSpec(
-            name="save_html",
-            label="Interactive Plotly HTML",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_csv",
-            label="Export Residuals CSV",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_png",
-            label="Export High-DPI PNG",
-            kind="bool",
-            default=False,
-        ),
+        *_standard_export_params(csv_label="Export Residuals CSV"),
         # Advanced options
-        ParamSpec(
-            name="company_logo",
-            label="Company Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-            placeholder="Optional company logo image...",
-        ),
-        ParamSpec(
-            name="client_logo",
-            label="Client Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-            placeholder="Optional client logo image...",
+        *_logo_params(
+            company_placeholder="Optional company logo image...",
+            client_placeholder="Optional client logo image...",
         ),
         ParamSpec(
             name="title",
@@ -521,27 +601,11 @@ SVP_COMPARISON_TOOL = ToolSpec(
             min_value=0.0,
             max_value=12000.0,
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-        ),
+        _offline_html_param(),
     ),
     runner=_run_svp_comparison_tool,
-    project_exclude=frozenset(
-        {
-            "primary_path",
-            "secondary_path",
-            "output_folder",
-            "vessel",
-            "project_name",
-            "client_name",
-            "company_logo",
-            "client_logo",
-        }
-    ),
+    project_exclude=_LOGO_PROJECT_EXCLUDE
+    | frozenset({"primary_path", "secondary_path"}),
 )
 
 
@@ -551,15 +615,15 @@ def _run_dgnss_verification_tool(
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    observed_path = _opt_path(values.get("observed_path"))
-    reference_path = _opt_path(values.get("reference_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if observed_path is None:
-        raise ValueError("Please select an Observed GNSS file.")
-    if reference_path is None:
-        raise ValueError("Please select a Reference GNSS file.")
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
+    observed_path = _require_path(
+        values, "observed_path", "Please select an Observed GNSS file."
+    )
+    reference_path = _require_path(
+        values, "reference_path", "Please select a Reference GNSS file."
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
 
     config = DgnssVerificationConfig(
         observed_path=observed_path,
@@ -579,7 +643,7 @@ def _run_dgnss_verification_tool(
         dynamic=bool(values.get("dynamic", False)),
         include_histogram=bool(values.get("include_histogram", False)),
         plot_margin=float(values.get("plot_margin", 0.1)),
-        leap_seconds=int(values.get("leap_seconds", 18)),
+        leap_seconds=int(values.get("leap_seconds", _DEFAULT_LEAP_SECONDS)),
         start_time=values.get("start_time"),
         end_time=values.get("end_time"),
         remove_outliers=bool(values.get("remove_outliers", False)),
@@ -608,7 +672,6 @@ def _run_dgnss_verification_tool(
         ),
         primary_pdf=result.pdf_file,
         primary_html=result.html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -674,39 +737,9 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             required=True,
             placeholder="Select folder for PDF, CSV, HTML, and PNG outputs...",
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="location",
-            label="Location",
-            kind="str",
-            default="",
-            advanced=True,
-            placeholder="e.g. Trapani",
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
+        *_project_metadata_params(
+            include_location=True,
+            location_placeholder="e.g. Trapani",
         ),
         ParamSpec(
             name="include_histogram",
@@ -722,48 +755,10 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             default=False,
             help_text="Marks absolute stats as N/A and restricts outlier filter to deltas.",
         ),
-        ParamSpec(
-            name="save_html",
-            label="Interactive Plotly HTML",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_csv",
-            label="Export Merged CSV",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_png",
-            label="Export High-DPI PNG",
-            kind="bool",
-            default=False,
-        ),
+        *_standard_export_params(),
         # Advanced options
-        ParamSpec(
-            name="leap_seconds",
-            label="Leap Seconds (GPS − UTC)",
-            kind="int",
-            default=18,
-            advanced=True,
-            min_value=0,
-            max_value=60,
-        ),
-        ParamSpec(
-            name="start_time",
-            label="Start Time Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
-        ParamSpec(
-            name="end_time",
-            label="End Time Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
+        _leap_seconds_param(),
+        *_time_filter_params(),
         ParamSpec(
             name="remove_outliers",
             label="Remove Outliers (±2σ)",
@@ -780,22 +775,7 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             min_value=0.0,
             max_value=1.0,
         ),
-        ParamSpec(
-            name="company_logo",
-            label="Company Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-        ),
-        ParamSpec(
-            name="client_logo",
-            label="Client Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-        ),
+        *_logo_params(),
         ParamSpec(
             name="title",
             label="Report Title",
@@ -820,31 +800,11 @@ DGNSS_VERIFICATION_TOOL = ToolSpec(
             advanced=True,
             help_text="Interpolate Kongsberg position timestamps to whole seconds for 1 Hz PPP alignment.",
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-        ),
+        _offline_html_param(),
     ),
     runner=_run_dgnss_verification_tool,
-    project_exclude=frozenset(
-        {
-            "observed_path",
-            "reference_path",
-            "output_folder",
-            "vessel",
-            "location",
-            "project_name",
-            "client_name",
-            "company_logo",
-            "client_logo",
-            "leap_seconds",
-            "start_time",
-            "end_time",
-        }
-    ),
+    project_exclude=_TIMED_REPORT_PROJECT_EXCLUDE
+    | frozenset({"observed_path", "reference_path"}),
 )
 
 
@@ -854,18 +814,18 @@ def _run_heading_verification_tool(
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    pos_path = _opt_path(values.get("position_antenna_path"))
-    vec_path = _opt_path(values.get("vector_antenna_path"))
-    hdg_path = _opt_path(values.get("observed_heading_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if pos_path is None:
-        raise ValueError("Please select a Position Antenna GNSS file.")
-    if vec_path is None:
-        raise ValueError("Please select a Vector Antenna GNSS file.")
-    if hdg_path is None:
-        raise ValueError("Please select an Observed Heading file.")
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
+    pos_path = _require_path(
+        values, "position_antenna_path", "Please select a Position Antenna GNSS file."
+    )
+    vec_path = _require_path(
+        values, "vector_antenna_path", "Please select a Vector Antenna GNSS file."
+    )
+    hdg_path = _require_path(
+        values, "observed_heading_path", "Please select an Observed Heading file."
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
 
     gnss_label = str(values.get("gnss_system_name") or "").strip() or "GNSS PPP"
 
@@ -887,7 +847,7 @@ def _run_heading_verification_tool(
         company_logo=_opt_path(values.get("company_logo")),
         client_logo=_opt_path(values.get("client_logo")),
         dynamic=bool(values.get("dynamic", False)),
-        leap_seconds=int(values.get("leap_seconds", 18)),
+        leap_seconds=int(values.get("leap_seconds", _DEFAULT_LEAP_SECONDS)),
         start_time=values.get("start_time"),
         end_time=values.get("end_time"),
         remove_outliers=bool(values.get("remove_outliers", False)),
@@ -922,7 +882,6 @@ def _run_heading_verification_tool(
         ),
         primary_pdf=result.pdf_file,
         primary_html=result.html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -1010,39 +969,9 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             required=True,
             placeholder="Select folder for PDF, CSV, HTML, and PNG outputs...",
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="location",
-            label="Location",
-            kind="str",
-            default="",
-            advanced=True,
-            placeholder="e.g. Trapani",
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
+        *_project_metadata_params(
+            include_location=True,
+            location_placeholder="e.g. Trapani",
         ),
         ParamSpec(
             name="dynamic",
@@ -1050,48 +979,10 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             kind="bool",
             default=False,
         ),
-        ParamSpec(
-            name="save_html",
-            label="Interactive Plotly HTML",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_csv",
-            label="Export Merged CSV",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_png",
-            label="Export High-DPI PNG",
-            kind="bool",
-            default=False,
-        ),
+        *_standard_export_params(),
         # Advanced options
-        ParamSpec(
-            name="leap_seconds",
-            label="Leap Seconds (GPS − UTC)",
-            kind="int",
-            default=18,
-            advanced=True,
-            min_value=0,
-            max_value=60,
-        ),
-        ParamSpec(
-            name="start_time",
-            label="Start Time Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
-        ParamSpec(
-            name="end_time",
-            label="End Time Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
+        _leap_seconds_param(),
+        *_time_filter_params(),
         ParamSpec(
             name="remove_outliers",
             label="Remove GNSS Outliers (±2σ)",
@@ -1149,22 +1040,7 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             min_value=-180.0,
             max_value=180.0,
         ),
-        ParamSpec(
-            name="company_logo",
-            label="Company Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-        ),
-        ParamSpec(
-            name="client_logo",
-            label="Client Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-        ),
+        *_logo_params(),
         ParamSpec(
             name="title",
             label="Report Title",
@@ -1189,30 +1065,15 @@ HEADING_VERIFICATION_TOOL = ToolSpec(
             advanced=True,
             help_text="Circularly interpolate Kongsberg heading to whole seconds for 1 Hz PPP alignment.",
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-        ),
+        _offline_html_param(),
     ),
     runner=_run_heading_verification_tool,
-    project_exclude=frozenset(
+    project_exclude=_TIMED_REPORT_PROJECT_EXCLUDE
+    | frozenset(
         {
             "position_antenna_path",
             "vector_antenna_path",
             "observed_heading_path",
-            "output_folder",
-            "vessel",
-            "location",
-            "project_name",
-            "client_name",
-            "company_logo",
-            "client_logo",
-            "leap_seconds",
-            "start_time",
-            "end_time",
         }
     ),
 )
@@ -1224,15 +1085,15 @@ def _run_system_comparison_tool(
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    main_path = _opt_path(values.get("main_path"))
-    ref_path = _opt_path(values.get("reference_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if main_path is None:
-        raise ValueError("Please select a Main System data file.")
-    if ref_path is None:
-        raise ValueError("Please select a Reference System data file.")
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
+    main_path = _require_path(
+        values, "main_path", "Please select a Main System data file."
+    )
+    ref_path = _require_path(
+        values, "reference_path", "Please select a Reference System data file."
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
 
     config = SystemComparisonConfig(
         main_path=main_path,
@@ -1259,7 +1120,7 @@ def _run_system_comparison_tool(
         title=str(values.get("title") or "System Comparison Report"),
         company_logo=_opt_path(values.get("company_logo")),
         client_logo=_opt_path(values.get("client_logo")),
-        leap_seconds=int(values.get("leap_seconds", 18)),
+        leap_seconds=int(values.get("leap_seconds", _DEFAULT_LEAP_SECONDS)),
         start_time=values.get("start_time"),
         end_time=values.get("end_time"),
         remove_outliers=bool(values.get("remove_outliers", False)),
@@ -1290,7 +1151,6 @@ def _run_system_comparison_tool(
         ),
         primary_pdf=result.pdf_file,
         primary_html=result.html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -1373,57 +1233,8 @@ SYSTEM_COMPARISON_TOOL = ToolSpec(
             required=True,
             placeholder="Select folder for PDF, CSV, HTML, and PNG outputs...",
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="location",
-            label="Location",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="save_html",
-            label="Interactive Plotly HTML",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_csv",
-            label="Export Merged CSV",
-            kind="bool",
-            default=True,
-        ),
-        ParamSpec(
-            name="save_png",
-            label="Export High-DPI PNG",
-            kind="bool",
-            default=False,
-        ),
+        *_project_metadata_params(include_location=True),
+        *_standard_export_params(),
         # Advanced: ASCII column mapping, time window, outliers, Y-axis, logos
         ParamSpec(
             name="main_header_row",
@@ -1497,29 +1308,8 @@ SYSTEM_COMPARISON_TOOL = ToolSpec(
             min_value=1,
             max_value=200,
         ),
-        ParamSpec(
-            name="leap_seconds",
-            label="Leap Seconds (GPS − UTC)",
-            kind="int",
-            default=18,
-            advanced=True,
-            min_value=0,
-            max_value=60,
-        ),
-        ParamSpec(
-            name="start_time",
-            label="Start Time Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
-        ParamSpec(
-            name="end_time",
-            label="End Time Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
+        _leap_seconds_param(),
+        *_time_filter_params(),
         ParamSpec(
             name="remove_outliers",
             label="Remove Outliers (±2σ)",
@@ -1577,22 +1367,7 @@ SYSTEM_COMPARISON_TOOL = ToolSpec(
             min_value=-1000000.0,
             max_value=1000000.0,
         ),
-        ParamSpec(
-            name="company_logo",
-            label="Company Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-        ),
-        ParamSpec(
-            name="client_logo",
-            label="Client Logo",
-            kind="file",
-            default="",
-            advanced=True,
-            file_filter="Images (*.png *.jpg *.jpeg);;All Files (*)",
-        ),
+        *_logo_params(),
         ParamSpec(
             name="title",
             label="Report Title",
@@ -1600,31 +1375,11 @@ SYSTEM_COMPARISON_TOOL = ToolSpec(
             default="System Comparison Report",
             advanced=True,
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-        ),
+        _offline_html_param(),
     ),
     runner=_run_system_comparison_tool,
-    project_exclude=frozenset(
-        {
-            "main_path",
-            "reference_path",
-            "output_folder",
-            "vessel",
-            "location",
-            "project_name",
-            "client_name",
-            "company_logo",
-            "client_logo",
-            "leap_seconds",
-            "start_time",
-            "end_time",
-        }
-    ),
+    project_exclude=_TIMED_REPORT_PROJECT_EXCLUDE
+    | frozenset({"main_path", "reference_path"}),
 )
 
 
@@ -1634,12 +1389,12 @@ def _run_weather_plots_tool(
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    excel_path = _opt_path(values.get("excel_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if excel_path is None:
-        raise ValueError("Please select a BOL-Weather Excel (.xlsx) file.")
-    if output_folder is None:
-        output_folder = excel_path.parent / "weather_plots"
+    excel_path = _require_path(
+        values, "excel_path", "Please select a BOL-Weather Excel (.xlsx) file."
+    )
+    output_folder = _opt_path(values.get("output_folder")) or (
+        excel_path.parent / "weather_plots"
+    )
 
     config = WeatherPlotsConfig(
         excel_path=excel_path,
@@ -1675,7 +1430,6 @@ def _run_weather_plots_tool(
         ),
         primary_pdf=result.pdf_file,
         primary_html=result.html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -1728,31 +1482,7 @@ WEATHER_PLOTS_TOOL = ToolSpec(
             required=True,
             placeholder="Select folder for PDF, PNG, CSV, and HTML outputs...",
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-            help_text="Inherited from Project Settings (override here if needed).",
-        ),
+        *_project_metadata_params(),
         ParamSpec(
             name="save_pdf",
             label="Combined Multi-Page PDF",
@@ -1778,19 +1508,11 @@ WEATHER_PLOTS_TOOL = ToolSpec(
             default=True,
         ),
         # Advanced options
-        ParamSpec(
-            name="start_date",
-            label="Start Date Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
-        ),
-        ParamSpec(
-            name="end_date",
-            label="End Date Filter",
-            kind="datetime",
-            default=None,
-            advanced=True,
+        *_time_filter_params(
+            start_name="start_date",
+            end_name="end_date",
+            start_label="Start Date Filter",
+            end_label="End Date Filter",
         ),
         ParamSpec(
             name="units",
@@ -1807,26 +1529,11 @@ WEATHER_PLOTS_TOOL = ToolSpec(
             choices=("inferno", "viridis", "plasma", "cividis", "magma", "Blues"),
             advanced=True,
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-        ),
+        _offline_html_param(),
     ),
     runner=_run_weather_plots_tool,
-    project_exclude=frozenset(
-        {
-            "excel_path",
-            "output_folder",
-            "vessel",
-            "project_name",
-            "client_name",
-            "start_date",
-            "end_date",
-        }
-    ),
+    project_exclude=_BASE_PROJECT_EXCLUDE
+    | frozenset({"excel_path", "start_date", "end_date"}),
 )
 
 
@@ -1836,14 +1543,14 @@ def _run_kmall_extractor_tool(
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    input_path = _opt_path(values.get("input_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if input_path is None:
-        raise ValueError(
-            "Please select a Kongsberg .kmall / .all file or folder containing MBES files."
-        )
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
+    input_path = _require_path(
+        values,
+        "input_path",
+        "Please select a Kongsberg .kmall / .all file or folder containing MBES files.",
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
 
     config = KmallExtractorConfig(
         input_path=input_path,
@@ -1886,7 +1593,6 @@ def _run_kmall_extractor_tool(
         primary_html=result.motion_html_file or result.runtime_html_file,
         primary_map=result.map_html_file,
         primary_runtime_html=result.runtime_html_file,
-        primary_csv=result.summary_file,
     )
 
 
@@ -2001,13 +1707,8 @@ KMALL_EXTRACTOR_TOOL = ToolSpec(
             advanced=True,
             help_text="Also writes Lat/Lon/Height/SOG/COG CSV, Roll/Pitch/Heave CSV, and SVP CTD CSV.",
         ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-            help_text="Embeds Plotly.js inside Motion HTML so it opens without internet access.",
+        _offline_html_param(
+            help_text="Embeds Plotly.js inside Motion HTML so it opens without internet access."
         ),
     ),
     runner=_run_kmall_extractor_tool,
@@ -2024,48 +1725,47 @@ def _opt_float(raw: Any) -> float | None:
     return float(text)
 
 
+def _parse_column_names(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(c).strip() for c in raw if str(c).strip())
+    if isinstance(raw, str) and raw.strip():
+        return tuple(c.strip() for c in raw.split(",") if c.strip())
+    return ()
+
+
+def _normalize_datetime_col(raw: Any) -> str:
+    text = str(raw or "").strip()
+    return "" if text.lower() in {"auto", "auto-detect"} else text
+
+
+def _parse_optional_iso_datetime(raw: Any) -> datetime | None:
+    if not raw or not str(raw).strip():
+        return None
+    return datetime.fromisoformat(str(raw))
+
+
 def _run_timeseries_qc_tool(
     values: dict[str, Any],
     log: LogCallback,
     progress: ProgressCallback,
     cancel_event: threading.Event,
 ) -> ToolRunOutput:
-    input_path = _opt_path(values.get("input_path"))
-    output_folder = _opt_path(values.get("output_folder"))
-    if input_path is None:
-        raise ValueError("Please select an input ASCII/CSV time-series file.")
-    if output_folder is None:
-        raise ValueError("Please select an output folder.")
-
-    raw_cols = values.get("data_columns")
-    if isinstance(raw_cols, (list, tuple)):
-        data_columns = tuple(str(c).strip() for c in raw_cols if str(c).strip())
-    elif isinstance(raw_cols, str) and raw_cols.strip():
-        data_columns = tuple(c.strip() for c in raw_cols.split(",") if c.strip())
-    else:
-        data_columns = ()
-
-    raw_dt = str(values.get("datetime_column") or "").strip()
-    if raw_dt.lower() in {"auto", "auto-detect"}:
-        raw_dt = ""
+    input_path = _require_path(
+        values, "input_path", "Please select an input ASCII/CSV time-series file."
+    )
+    output_folder = _require_path(
+        values, "output_folder", "Please select an output folder."
+    )
+    data_columns = _parse_column_names(values.get("data_columns"))
+    raw_dt = _normalize_datetime_col(values.get("datetime_column"))
 
     raw_layout = str(values.get("layout_mode") or "Stacked").strip()
     layout_mode: LayoutMode = (
         "Overlay" if raw_layout.lower() == "overlay" else "Stacked"
     )
 
-    raw_start = values.get("start_time")
-    raw_end = values.get("end_time")
-    start_dt = (
-        datetime.fromisoformat(str(raw_start))
-        if raw_start and str(raw_start).strip()
-        else None
-    )
-    end_dt = (
-        datetime.fromisoformat(str(raw_end))
-        if raw_end and str(raw_end).strip()
-        else None
-    )
+    start_dt = _parse_optional_iso_datetime(values.get("start_time"))
+    end_dt = _parse_optional_iso_datetime(values.get("end_time"))
 
     raw_header_row = values.get("header_row")
     header_row = 1 if raw_header_row is None else int(raw_header_row)
@@ -2111,7 +1811,6 @@ def _run_timeseries_qc_tool(
             f"{result.row_count:,} rows @ {result.frequency.frequency_hz:.2f} Hz."
         ),
         primary_html=result.html_file,
-        primary_csv=result.csv_file,
     )
 
 
@@ -2266,20 +1965,9 @@ TIMESERIES_QC_TOOL = ToolSpec(
             placeholder="Auto-detect (or ',', ';', '\\t', 'space')",
             advanced=True,
         ),
-        ParamSpec(
-            name="start_time",
-            label="Filter Start Time (UTC)",
-            kind="datetime",
-            default=None,
-            advanced=True,
-            persist=False,
-        ),
-        ParamSpec(
-            name="end_time",
-            label="Filter End Time (UTC)",
-            kind="datetime",
-            default=None,
-            advanced=True,
+        *_time_filter_params(
+            start_label="Filter Start Time (UTC)",
+            end_label="Filter End Time (UTC)",
             persist=False,
         ),
         ParamSpec(
@@ -2290,48 +1978,18 @@ TIMESERIES_QC_TOOL = ToolSpec(
             placeholder="Default: Time-Series Data QC — <filename>",
             advanced=True,
         ),
-        ParamSpec(
-            name="vessel",
-            label="Vessel",
-            kind="enum",
-            default=VESSEL_LIST[0],
-            choices=VESSEL_LIST,
-            advanced=True,
-        ),
-        ParamSpec(
-            name="project_name",
-            label="Project Name",
-            kind="str",
-            default="",
-            advanced=True,
-        ),
-        ParamSpec(
-            name="client_name",
-            label="Client Name",
-            kind="str",
-            default="",
-            advanced=True,
-        ),
-        ParamSpec(
-            name="offline_html",
-            label="Offline Self-Contained HTML",
-            kind="bool",
-            default=True,
-            advanced=True,
-        ),
+        *_project_metadata_params(inherited_help=False),
+        _offline_html_param(),
     ),
     runner=_run_timeseries_qc_tool,
-    project_exclude=frozenset(
+    project_exclude=_BASE_PROJECT_EXCLUDE
+    | frozenset(
         {
             "input_path",
-            "output_folder",
             "datetime_column",
             "data_columns",
             "start_time",
             "end_time",
-            "vessel",
-            "project_name",
-            "client_name",
         }
     ),
 )

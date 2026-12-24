@@ -34,47 +34,31 @@ from fgmg_survey_toolkit.core.project import (
     SensorCatalog,
     TimeSystemDefaults,
 )
+from fgmg_survey_toolkit.gui.widgets import PathPickerWidget
+
+_DIALOG_SIZE: tuple[int, int] = (620, 480)
+_LEAP_SECONDS_RANGE: tuple[int, int] = (0, 60)
+_IMAGE_FILE_FILTER = "Images (*.png *.jpg *.jpeg);;All Files (*)"
 
 
-class _SimplePathRow(QWidget):
-    def __init__(
-        self,
-        *,
-        is_folder: bool = False,
-        file_filter: str = "Images (*.png *.jpg *.jpeg);;All Files (*)",
-        placeholder: str = "",
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._is_folder = is_folder
-        self._file_filter = file_filter
+def _nonempty_lines(edit: QPlainTextEdit) -> list[str]:
+    return [ln.strip() for ln in edit.toPlainText().splitlines() if ln.strip()]
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        self.edit = QLineEdit(self)
-        self.edit.setPlaceholderText(placeholder)
-        btn = QPushButton("Browse…", self)
-        btn.clicked.connect(self._browse)
-        layout.addWidget(self.edit, 1)
-        layout.addWidget(btn)
 
-    def text(self) -> str:
-        return self.edit.text().strip()
-
-    def set_text(self, value: str) -> None:
-        self.edit.setText(value)
-
-    def _browse(self) -> None:
-        start = self.text() or str(Path.home())
-        if self._is_folder:
-            selected = QFileDialog.getExistingDirectory(self, "Select Folder", start)
-        else:
-            selected, _ = QFileDialog.getOpenFileName(
-                self, "Select File", start, self._file_filter
-            )
-        if selected:
-            self.edit.setText(selected)
+def _make_path_picker(
+    *,
+    is_folder: bool = False,
+    file_filter: str = _IMAGE_FILE_FILTER,
+    placeholder: str = "",
+    parent: QWidget | None = None,
+) -> PathPickerWidget:
+    return PathPickerWidget(
+        allow_file=not is_folder,
+        allow_dir=is_folder,
+        file_filter=file_filter,
+        placeholder=placeholder,
+        parent=parent,
+    )
 
 
 class ProjectSettingsDialog(QDialog):
@@ -87,7 +71,7 @@ class ProjectSettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Project Settings")
-        self.resize(620, 480)
+        self.resize(*_DIALOG_SIZE)
         self._project = deepcopy(project)
 
         root = QVBoxLayout(self)
@@ -135,22 +119,22 @@ class ProjectSettingsDialog(QDialog):
         self._location_edit = QLineEdit(tab)
         self._location_edit.setPlaceholderText("e.g. Trapani")
 
-        self._company_logo = _SimplePathRow(
+        self._company_logo = _make_path_picker(
             placeholder="Path to company logo (relative or absolute)...",
             parent=tab,
         )
-        self._client_logo = _SimplePathRow(
+        self._client_logo = _make_path_picker(
             placeholder="Path to client logo (relative or absolute)...",
             parent=tab,
         )
-        self._default_out = _SimplePathRow(
+        self._default_out = _make_path_picker(
             is_folder=True,
             placeholder="Optional default output folder...",
             parent=tab,
         )
 
         self._leap_spin = QSpinBox(tab)
-        self._leap_spin.setRange(0, 60)
+        self._leap_spin.setRange(*_LEAP_SECONDS_RANGE)
         self._leap_spin.setSuffix(" s")
 
         form.addRow("Project Name", self._name_edit)
@@ -296,16 +280,8 @@ class ProjectSettingsDialog(QDialog):
                 adj = 0.0
             baselines.append(BaselineSpec(name=name, hdg_adjustment_deg=adj))
 
-        gnss_list = [
-            ln.strip()
-            for ln in self._gnss_systems.toPlainText().splitlines()
-            if ln.strip()
-        ]
-        hdg_list = [
-            ln.strip()
-            for ln in self._hdg_systems.toPlainText().splitlines()
-            if ln.strip()
-        ]
+        gnss_list = _nonempty_lines(self._gnss_systems)
+        hdg_list = _nonempty_lines(self._hdg_systems)
 
         cfg = ProjectConfig(
             name=self._name_edit.text().strip(),

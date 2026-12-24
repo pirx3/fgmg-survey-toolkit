@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import math
-import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -17,6 +16,7 @@ from fgmg_survey_toolkit.core.mapping import write_kmall_track_map_html
 from fgmg_survey_toolkit.core.models import LogCallback, ProgressCallback, emit_log
 from fgmg_survey_toolkit.core.readers.kmall import (
     KmallCoverageStats,
+    KmallExtractionBundle,
     KmallInstallationInfo,
     KmallSensorSeries,
     build_combined_coverage_series,
@@ -25,10 +25,13 @@ from fgmg_survey_toolkit.core.readers.kmall import (
 from fgmg_survey_toolkit.core.readers.mbes import read_mbes_bundle
 from fgmg_survey_toolkit.core.reporting import (
     COLOR_SV,
+    build_styled_plotly_table,
     escape_plotly_hover,
     escape_plotly_html,
+    slugify,
 )
 from fgmg_survey_toolkit.core.runtime_report import write_runtime_parameters_reports
+from fgmg_survey_toolkit.core.timeseries import decimate_indices
 
 _MOTION_SENSOR_COLORS: tuple[str, ...] = (
     COLOR_SV,
@@ -38,11 +41,6 @@ _MOTION_SENSOR_COLORS: tuple[str, ...] = (
     "#dc2626",
 )
 _MAX_MOTION_PLOT_POINTS = 250_000
-
-
-def _slug(text: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", text.strip())
-    return cleaned.strip("_") or "sensor"
 
 
 @dataclass(slots=True)
@@ -81,6 +79,103 @@ class KmallExtractorResult:
     runtime_html_file: Path | None = None
     runtime_md_file: Path | None = None
     summary_file: Path | None = None
+
+
+def _compute_motion_stats_rows(
+    df: pd.DataFrame,
+    sensor_name: str,
+    channels: tuple[tuple[str, str, int], ...],
+) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for col, unit, _row in channels:
+        vals = pd.to_numeric(df[col], errors="coerce").dropna().to_numpy(dtype=float)
+        vals = vals[np.isfinite(vals)]
+        if len(vals) == 0:
+            continue
+        mean_v = float(np.mean(vals))
+        sd_v = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
+        rms_v = float(np.sqrt(np.mean(vals**2)))
+        min_v = float(np.min(vals))
+        max_v = float(np.max(vals))
+        p2p_v = max_v - min_v
+        rows.append(
+            [
+                sensor_name,
+                f"{col} ({unit})",
+                f"{mean_v:+.3f}",
+                f"{sd_v:.3f}",
+                f"{rms_v:.3f}",
+                f"{min_v:+.3f}",
+                f"{max_v:+.3f}",
+                f"{p2p_v:.3f}",
+                f"{len(vals):,}",
+            ]
+        )
+    return rows
+
+
+def _build_motion_summary_table(rows: list[list[str]]) -> go.Table:
+    headers = [
+        "Sensor",
+        "Channel",
+        "Mean",
+        "SD (1σ)",
+        "RMS",
+        "Min",
+        "Max",
+        "Peak-to-Peak",
+        "Epochs",
+    ]
+    cells = (
+        [list(col) for col in zip(*rows, strict=True)]
+        if rows
+        else [[] for _ in headers]
+    )
+    return build_styled_plotly_table(headers, cells)
+
+
+def _build_sensor_filter_updatemenus(
+    sensor_trace_groups: list[tuple[str, list[int]]],
+    total_traces: int,
+    table_trace_idx: int,
+) -> list[dict[str, object]]:
+    if len(sensor_trace_groups) <= 1:
+        return []
+    buttons: list[dict[str, object]] = [
+        {
+            "label": "All Sensors",
+            "method": "restyle",
+            "args": [{"visible": [True] * total_traces}],
+        }
+    ]
+    for btn_label, trace_indices in sensor_trace_groups:
+        mask = [
+            (i in trace_indices) or (i == table_trace_idx) for i in range(total_traces)
+        ]
+        buttons.append(
+            {
+                "label": btn_label,
+                "method": "restyle",
+                "args": [{"visible": mask}],
+            }
+        )
+    return [
+        {
+            "type": "buttons",
+            "direction": "right",
+            "showactive": True,
+            "active": 0,
+            "buttons": buttons,
+            "x": 0.0,
+            "xanchor": "left",
+            "y": 1.045,
+            "yanchor": "bottom",
+            "bgcolor": "#f8fafc",
+            "bordercolor": "#cbd5e1",
+            "font": {"size": 11, "color": "#0f172a"},
+            "pad": {"r": 6, "t": 0, "b": 4},
+        }
+    ]
 
 
 def make_kmall_motion_plotly_figure(
@@ -143,15 +238,7 @@ def make_kmall_motion_plotly_figure(
         ("Heave", "m", 4),
     )
 
-    tbl_sensor: list[str] = []
-    tbl_channel: list[str] = []
-    tbl_mean: list[str] = []
-    tbl_sd: list[str] = []
-    tbl_rms: list[str] = []
-    tbl_min: list[str] = []
-    tbl_max: list[str] = []
-    tbl_p2p: list[str] = []
-    tbl_count: list[str] = []
+    stats_rows: list[list[str]] = []
     sensor_trace_groups: list[tuple[str, list[int]]] = []
 
     for idx, series in enumerate(ordered):
@@ -163,37 +250,12 @@ def make_kmall_motion_plotly_figure(
         dash = "solid" if idx == 0 else "dash"
 
         # Compute full-resolution summary statistics before any visual decimation
-        for col, unit, _row in channels:
-            vals = (
-                pd.to_numeric(df[col], errors="coerce").dropna().to_numpy(dtype=float)
-            )
-            vals = vals[np.isfinite(vals)]
-            if len(vals) == 0:
-                continue
-            mean_v = float(np.mean(vals))
-            sd_v = float(np.std(vals, ddof=1)) if len(vals) > 1 else 0.0
-            rms_v = float(np.sqrt(np.mean(vals**2)))
-            min_v = float(np.min(vals))
-            max_v = float(np.max(vals))
-            p2p_v = max_v - min_v
-            tbl_sensor.append(sensor_name)
-            tbl_channel.append(f"{col} ({unit})")
-            tbl_mean.append(f"{mean_v:+.3f}")
-            tbl_sd.append(f"{sd_v:.3f}")
-            tbl_rms.append(f"{rms_v:.3f}")
-            tbl_min.append(f"{min_v:+.3f}")
-            tbl_max.append(f"{max_v:+.3f}")
-            tbl_p2p.append(f"{p2p_v:.3f}")
-            tbl_count.append(f"{len(vals):,}")
+        stats_rows.extend(_compute_motion_stats_rows(df, sensor_name, channels))
 
         # Decimate only very large multi-hour high-rate datasets for responsive WebGL rendering
         plot_df = df
         if len(df) > max_points_per_sensor:
-            stride = max(1, math.ceil(len(df) / max_points_per_sensor))
-            idxs = list(range(0, len(df), stride))
-            if idxs[-1] != len(df) - 1:
-                idxs.append(len(df) - 1)
-            plot_df = df.iloc[idxs]
+            plot_df = df.iloc[decimate_indices(len(df), max_points_per_sensor)]
 
         times = pd.to_datetime(plot_df["Datetime"])
         safe_sensor_hover = escape_plotly_hover(sensor_name)
@@ -223,44 +285,7 @@ def make_kmall_motion_plotly_figure(
         sensor_trace_groups.append((button_label, trace_indices))
 
     table_trace_idx = len(fig.data)
-    fig.add_trace(
-        go.Table(
-            header={
-                "values": [
-                    "Sensor",
-                    "Channel",
-                    "Mean",
-                    "SD (1σ)",
-                    "RMS",
-                    "Min",
-                    "Max",
-                    "Peak-to-Peak",
-                    "Epochs",
-                ],
-                "fill_color": COLOR_SV,
-                "font": {"color": "white", "size": 11},
-                "align": "center",
-            },
-            cells={
-                "values": [
-                    tbl_sensor,
-                    tbl_channel,
-                    tbl_mean,
-                    tbl_sd,
-                    tbl_rms,
-                    tbl_min,
-                    tbl_max,
-                    tbl_p2p,
-                    tbl_count,
-                ],
-                "fill_color": "#f8f9fa",
-                "font": {"size": 11},
-                "align": "center",
-            },
-        ),
-        row=1,
-        col=1,
-    )
+    fig.add_trace(_build_motion_summary_table(stats_rows), row=1, col=1)
 
     for _col, _unit, row_idx in channels:
         fig.add_hline(y=0.0, line_dash="dot", line_color="grey", row=row_idx, col=1)
@@ -270,45 +295,11 @@ def make_kmall_motion_plotly_figure(
     fig.update_yaxes(title_text="Heave (m)", row=4, col=1)
     fig.update_xaxes(title_text="Time (UTC)", row=4, col=1)
 
-    updatemenus: list[dict[str, object]] = []
-    if len(sensor_trace_groups) > 1:
-        total_traces = len(fig.data)
-        buttons: list[dict[str, object]] = [
-            {
-                "label": "All Sensors",
-                "method": "restyle",
-                "args": [{"visible": [True] * total_traces}],
-            }
-        ]
-        for btn_label, trace_indices in sensor_trace_groups:
-            mask = [
-                (i in trace_indices) or (i == table_trace_idx)
-                for i in range(total_traces)
-            ]
-            buttons.append(
-                {
-                    "label": btn_label,
-                    "method": "restyle",
-                    "args": [{"visible": mask}],
-                }
-            )
-        updatemenus.append(
-            {
-                "type": "buttons",
-                "direction": "right",
-                "showactive": True,
-                "active": 0,
-                "buttons": buttons,
-                "x": 0.0,
-                "xanchor": "left",
-                "y": 1.045,
-                "yanchor": "bottom",
-                "bgcolor": "#f8fafc",
-                "bordercolor": "#cbd5e1",
-                "font": {"size": 11, "color": "#0f172a"},
-                "pad": {"r": 6, "t": 0, "b": 4},
-            }
-        )
+    updatemenus = _build_sensor_filter_updatemenus(
+        sensor_trace_groups,
+        len(fig.data),
+        table_trace_idx,
+    )
 
     fig.update_layout(
         title={
@@ -328,6 +319,372 @@ def make_kmall_motion_plotly_figure(
         legend={"orientation": "h", "y": -0.04, "x": 0.0},
     )
     return fig
+
+
+def _write_formatted_series_csv(
+    df: pd.DataFrame,
+    path: Path,
+    dt_col: pd.Series,
+    col_formats: dict[str, str],
+) -> None:
+    out: dict[str, Any] = {"Datetime": dt_col}
+    for col, fmt in col_formats.items():
+        out[col] = df[col].map(fmt.format)
+    pd.DataFrame(out).to_csv(path, index=False)
+
+
+def _export_svp_casts(
+    bundle: KmallExtractionBundle,
+    config: KmallExtractorConfig,
+    *,
+    out_dir: Path,
+    base_prefix: str,
+    result: KmallExtractorResult,
+    summary_lines: list[str],
+    log: LogCallback | None = None,
+) -> None:
+    if not bundle.svp_casts:
+        emit_log(log, "warning", "No #SVP profiles found in input KMALL file(s).")
+        summary_lines.append("SVP Profiles: 0 found")
+        return
+
+    for idx, cast in enumerate(bundle.svp_casts, start=1):
+        ts_tag = (
+            cast.timestamp_utc.strftime("%Y%m%d_%H%M")
+            if cast.timestamp_utc is not None
+            else f"cast{idx:02d}"
+        )
+        asvp_path = out_dir / f"{idx:03d}_{base_prefix}_{ts_tag}.asvp"
+        asvp_path.write_text(cast.format_asvp(), encoding="utf-8")
+        result.svp_files.append(asvp_path)
+        emit_log(
+            log,
+            "success",
+            f"Saved SVP ({len(cast.data)} pts, {cast.sensor_format}): {asvp_path.name}",
+        )
+
+        has_ctd = bool(
+            (cast.data["Temp"] != 0).any() or (cast.data["Salinity"] != 0).any()
+        )
+        if config.export_full_metadata and has_ctd:
+            ctd_csv = out_dir / f"{idx:03d}_{base_prefix}_{ts_tag}_ctd.csv"
+            cast.data.to_csv(ctd_csv, index=False, float_format="%.3f")
+            result.svp_files.append(ctd_csv)
+
+    summary_lines.append(
+        f"SVP Profiles: {len(bundle.svp_casts)} unique cast(s) extracted"
+    )
+
+
+def _export_position_series(
+    bundle: KmallExtractionBundle,
+    config: KmallExtractorConfig,
+    *,
+    out_dir: Path,
+    base_prefix: str,
+    dt_fmt: str,
+    rate_tag: str,
+    result: KmallExtractorResult,
+    summary_lines: list[str],
+    log: LogCallback | None = None,
+) -> None:
+    if not bundle.position_series:
+        emit_log(
+            log, "warning", "No #SPO position records found in input KMALL file(s)."
+        )
+        summary_lines.append("Position Sensors: 0 found")
+        return
+
+    for s_id, series in bundle.position_series.items():
+        df = series.data
+        if df.empty:
+            continue
+        role_tag = "Primary" if series.is_active else "Secondary"
+        sensor_slug = f"{role_tag}_ID{s_id}"
+        dt_col = pd.to_datetime(df["Datetime"]).dt.strftime(dt_fmt)
+
+        qinsy_path = out_dir / f"{base_prefix}_POS_{sensor_slug}_{rate_tag}_UTM.txt"
+        _write_formatted_series_csv(
+            df,
+            qinsy_path,
+            dt_col,
+            {"Easting": "{:.3f}", "Northing": "{:.3f}"},
+        )
+        result.position_files.append(qinsy_path)
+        emit_log(
+            log,
+            "success",
+            f"Saved Position [{series.label}, {role_tag}] ({len(df)} epochs): {qinsy_path.name}",
+        )
+
+        if config.export_full_metadata:
+            full_path = out_dir / f"{base_prefix}_POS_{sensor_slug}_{rate_tag}_Full.csv"
+            _write_formatted_series_csv(
+                df,
+                full_path,
+                dt_col,
+                {
+                    "Lat": "{:.8f}",
+                    "Lon": "{:.8f}",
+                    "Height": "{:.3f}",
+                    "Easting": "{:.3f}",
+                    "Northing": "{:.3f}",
+                    "SOG": "{:.3f}",
+                    "COG": "{:.3f}",
+                    "FixQuality": "{:.3f}",
+                },
+            )
+            result.position_files.append(full_path)
+
+        summary_lines.append(
+            f"Position ID {s_id} ({series.label}, {role_tag}): "
+            f"{len(df)} epochs -> {qinsy_path.name}"
+        )
+
+
+def _export_heading_and_motion(
+    bundle: KmallExtractionBundle,
+    config: KmallExtractorConfig,
+    *,
+    out_dir: Path,
+    base_prefix: str,
+    dt_fmt: str,
+    rate_tag: str,
+    result: KmallExtractorResult,
+    summary_lines: list[str],
+    log: LogCallback | None = None,
+) -> None:
+    if not bundle.heading_series:
+        emit_log(
+            log,
+            "warning",
+            "No #SKM heading/motion records found in input KMALL file(s).",
+        )
+        if config.extract_heading:
+            summary_lines.append("Heading Sensors: 0 found")
+        if config.extract_motion:
+            summary_lines.append("Motion Sensors: 0 found")
+        return
+
+    for s_id, series in bundle.heading_series.items():
+        df = series.data
+        if df.empty:
+            continue
+        role_tag = "Primary" if series.is_active else "Secondary"
+        sensor_slug = f"{role_tag}_ID{s_id}"
+        dt_col = pd.to_datetime(df["Datetime"]).dt.strftime(dt_fmt)
+
+        if config.extract_heading:
+            hdg_path = out_dir / f"{base_prefix}_HDG_{sensor_slug}_{rate_tag}.txt"
+            _write_formatted_series_csv(df, hdg_path, dt_col, {"Heading": "{:.4f}"})
+            result.heading_files.append(hdg_path)
+            emit_log(
+                log,
+                "success",
+                f"Saved Heading [{series.label}, {role_tag}] ({len(df)} epochs): {hdg_path.name}",
+            )
+            summary_lines.append(
+                f"Heading ID {s_id} ({series.label}, {role_tag}): "
+                f"{len(df)} epochs -> {hdg_path.name}"
+            )
+
+        if config.extract_motion:
+            mot_path = out_dir / f"{base_prefix}_MOT_{sensor_slug}_{rate_tag}.txt"
+            _write_formatted_series_csv(
+                df,
+                mot_path,
+                dt_col,
+                {"Roll": "{:.4f}", "Pitch": "{:.4f}", "Heave": "{:.4f}"},
+            )
+            result.motion_files.append(mot_path)
+            emit_log(
+                log,
+                "success",
+                f"Saved Motion [{series.label}, {role_tag}] ({len(df)} epochs): {mot_path.name}",
+            )
+            summary_lines.append(
+                f"Motion ID {s_id} ({series.label}, {role_tag}): "
+                f"{len(df)} epochs -> {mot_path.name}"
+            )
+
+        if config.export_full_metadata:
+            att_path = out_dir / f"{base_prefix}_ATT_{sensor_slug}_{rate_tag}_Full.csv"
+            _write_formatted_series_csv(
+                df,
+                att_path,
+                dt_col,
+                {
+                    "Heading": "{:.4f}",
+                    "Roll": "{:.4f}",
+                    "Pitch": "{:.4f}",
+                    "Heave": "{:.4f}",
+                },
+            )
+            if config.extract_heading:
+                result.heading_files.append(att_path)
+            else:
+                result.motion_files.append(att_path)
+
+
+def _summarize_coverage_series(
+    bundle: KmallExtractionBundle,
+    config: KmallExtractorConfig,
+    *,
+    result: KmallExtractorResult,
+    summary_lines: list[str],
+    log: LogCallback | None = None,
+) -> None:
+    if not bundle.coverage_series:
+        emit_log(
+            log,
+            "warning",
+            "No valid #MRZ MBES coverage swaths found in input KMALL file(s).",
+        )
+        summary_lines.append("MBES Coverage (#MRZ): 0 valid swaths found")
+        return
+
+    cov_items = []
+    combined_cov = build_combined_coverage_series(bundle.coverage_series)
+    if combined_cov is not None:
+        cov_items.append(combined_cov)
+    cov_items.extend(
+        cov_series for _rx_id, cov_series in sorted(bundle.coverage_series.items())
+    )
+    for cov_series in cov_items:
+        cov_stats = compute_kmall_coverage_stats(cov_series)
+        if cov_stats is None:
+            continue
+        result.coverage_stats.append(cov_stats)
+        ratio_str = (
+            f", {cov_stats.coverage_ratio:.2f}x depth"
+            if cov_stats.coverage_ratio is not None
+            else ""
+        )
+        id_tag = "All RX" if cov_stats.rx_id < 0 else f"RX ID {cov_stats.rx_id}"
+        cov_line = (
+            f"MBES Coverage [{cov_stats.label}, {id_tag}]: "
+            f"{cov_stats.swath_count:,} pings | "
+            f"width median {cov_stats.median_width_m:.1f} m / "
+            f"mean {cov_stats.mean_width_m:.1f} m "
+            f"(P5-P95 {cov_stats.p05_width_m:.1f} - {cov_stats.p95_width_m:.1f} m) | "
+            f"Port mean {cov_stats.mean_port_reach_m:.1f} m / "
+            f"Stbd mean {cov_stats.mean_stbd_reach_m:.1f} m | "
+            f"depth median {cov_stats.median_depth_m:.1f} m "
+            f"({cov_stats.min_depth_m:.1f} - {cov_stats.max_depth_m:.1f} m)"
+            f"{ratio_str}"
+        )
+        summary_lines.append(cov_line)
+        emit_log(log, "success", cov_line)
+    if not config.save_map:
+        emit_log(
+            log,
+            "info",
+            "Track Map HTML export is disabled; MBES coverage stats saved to summary text file.",
+        )
+
+
+def _export_visual_and_runtime_reports(
+    bundle: KmallExtractionBundle,
+    config: KmallExtractorConfig,
+    *,
+    out_dir: Path,
+    base_prefix: str,
+    source_name: str,
+    result: KmallExtractorResult,
+    summary_lines: list[str],
+    log: LogCallback | None = None,
+) -> None:
+    # 4. Interactive Vessel Navigation Track (& MBES Coverage) Map HTML
+    if config.save_map:
+        has_track_data = bool(bundle.position_series)
+        has_cov_data = config.extract_coverage and bool(bundle.coverage_series)
+        if not (has_track_data or has_cov_data):
+            emit_log(
+                log,
+                "warning",
+                "No #SPO position or #MRZ coverage records found for Vessel Track Map HTML.",
+            )
+        else:
+            map_path = out_dir / f"{base_prefix}_Track_Map.html"
+            written_map = write_kmall_track_map_html(
+                bundle.position_series,
+                map_path,
+                svp_casts=bundle.svp_casts if config.extract_svp else None,
+                coverage_series=(
+                    bundle.coverage_series if config.extract_coverage else None
+                ),
+                title=f"KMALL Navigation Track — {source_name}",
+                system_model=bundle.installation.system_model,
+                source_name=source_name,
+                files_scanned=len(bundle.source_files),
+                log=log,
+            )
+            if written_map is not None:
+                result.map_html_file = written_map
+                summary_lines.append(f"Track Map HTML: {written_map.name}")
+                emit_log(log, "success", f"Saved vessel track map HTML: {written_map}")
+
+    # 5. Interactive Motion Time-Series HTML (Roll, Pitch, Heave)
+    if config.save_motion_html:
+        has_motion_rows = any(not s.data.empty for s in bundle.heading_series.values())
+        if not has_motion_rows:
+            emit_log(
+                log,
+                "warning",
+                "No #SKM motion records found for Interactive Motion Plot HTML.",
+            )
+        else:
+            motion_html_path = out_dir / f"{base_prefix}_Motion_Plot.html"
+            include_js: bool | str = True if config.offline_html else "cdn"
+            motion_fig = make_kmall_motion_plotly_figure(
+                bundle.heading_series,
+                title=f"KMALL Vessel Motion — {source_name}",
+                system_model=bundle.installation.system_model,
+                source_name=source_name,
+                resample_1hz=config.resample_1hz,
+            )
+            motion_fig.write_html(str(motion_html_path), include_plotlyjs=include_js)
+            result.motion_html_file = motion_html_path
+            summary_lines.append(f"Motion Plot HTML: {motion_html_path.name}")
+            emit_log(
+                log,
+                "success",
+                f"Saved interactive motion plot HTML: {motion_html_path}",
+            )
+
+    # 6. MBS Runtime Parameters (#IOP) -> HTML + Markdown reports
+    if config.extract_runtime:
+        if bundle.runtime_summary is None or not bundle.runtime_summary.intervals:
+            emit_log(
+                log,
+                "warning",
+                "No #IOP runtime parameter records found in input KMALL file(s).",
+            )
+            summary_lines.append("MBS Runtime Parameters: 0 #IOP packets found")
+        else:
+            rt_html, rt_md = write_runtime_parameters_reports(
+                bundle.runtime_summary,
+                out_dir,
+                base_prefix,
+                title=f"MBS Runtime Parameters — {source_name}",
+                system_model=bundle.installation.system_model,
+                source_name=source_name,
+                files_scanned=len(bundle.source_files),
+            )
+            result.runtime_html_file = rt_html
+            result.runtime_md_file = rt_md
+            rt = bundle.runtime_summary
+            summary_lines.append(
+                f"MBS Runtime Parameters: {len(rt.intervals)} interval(s), "
+                f"{len(rt.changing_param_keys)} changed / {len(rt.constant_params)} constant "
+                f"-> {rt_html.name}, {rt_md.name}"
+            )
+            emit_log(
+                log,
+                "success",
+                f"Saved MBS runtime parameters ({len(rt.intervals)} interval(s), "
+                f"{len(rt.changing_param_keys)} changed): {rt_html.name}, {rt_md.name}",
+            )
 
 
 def run_kmall_extractor(
@@ -374,12 +731,11 @@ def run_kmall_extractor(
         cancel_event=cancel_event,
     )
 
+    source_name = Path(config.input_path).name
     base_prefix = (
-        bundle.source_files[0].stem
-        if len(bundle.source_files) == 1
-        else Path(config.input_path).name
+        bundle.source_files[0].stem if len(bundle.source_files) == 1 else source_name
     )
-    base_prefix = _slug(base_prefix)
+    base_prefix = slugify(base_prefix, default="sensor")
     dt_fmt = "%Y-%m-%d %H:%M:%S" if config.resample_1hz else "%Y-%m-%d %H:%M:%S.%f"
     rate_tag = "1Hz" if config.resample_1hz else "native"
 
@@ -397,326 +753,62 @@ def run_kmall_extractor(
         "",
     ]
 
-    # 1. SVP casts -> .asvp (+ full CTD CSV if Temp/Salinity present)
     if config.extract_svp:
-        if not bundle.svp_casts:
-            emit_log(log, "warning", "No #SVP profiles found in input KMALL file(s).")
-            summary_lines.append("SVP Profiles: 0 found")
-        else:
-            for idx, cast in enumerate(bundle.svp_casts, start=1):
-                ts_tag = (
-                    cast.timestamp_utc.strftime("%Y%m%d_%H%M")
-                    if cast.timestamp_utc is not None
-                    else f"cast{idx:02d}"
-                )
-                asvp_path = out_dir / f"{idx:03d}_{base_prefix}_{ts_tag}.asvp"
-                asvp_path.write_text(cast.format_asvp(), encoding="utf-8")
-                result.svp_files.append(asvp_path)
-                emit_log(
-                    log,
-                    "success",
-                    f"Saved SVP ({len(cast.data)} pts, {cast.sensor_format}): {asvp_path.name}",
-                )
+        _export_svp_casts(
+            bundle,
+            config,
+            out_dir=out_dir,
+            base_prefix=base_prefix,
+            result=result,
+            summary_lines=summary_lines,
+            log=log,
+        )
 
-                has_ctd = bool(
-                    (cast.data["Temp"] != 0).any() or (cast.data["Salinity"] != 0).any()
-                )
-                if config.export_full_metadata and has_ctd:
-                    ctd_csv = out_dir / f"{idx:03d}_{base_prefix}_{ts_tag}_ctd.csv"
-                    cast.data.to_csv(ctd_csv, index=False, float_format="%.3f")
-                    result.svp_files.append(ctd_csv)
-
-            summary_lines.append(
-                f"SVP Profiles: {len(bundle.svp_casts)} unique cast(s) extracted"
-            )
-
-    # 2. Position (#SPO) -> Qinsy-ready 3-col UTM TXT + full Lat/Lon/UTM metadata CSV
     if config.extract_position:
-        if not bundle.position_series:
-            emit_log(
-                log, "warning", "No #SPO position records found in input KMALL file(s)."
-            )
-            summary_lines.append("Position Sensors: 0 found")
-        else:
-            for s_id, series in bundle.position_series.items():
-                df = series.data
-                if df.empty:
-                    continue
-                role_tag = "Primary" if series.is_active else "Secondary"
-                sensor_slug = f"{role_tag}_ID{s_id}"
+        _export_position_series(
+            bundle,
+            config,
+            out_dir=out_dir,
+            base_prefix=base_prefix,
+            dt_fmt=dt_fmt,
+            rate_tag=rate_tag,
+            result=result,
+            summary_lines=summary_lines,
+            log=log,
+        )
 
-                qinsy_df = pd.DataFrame(
-                    {
-                        "Datetime": pd.to_datetime(df["Datetime"]).dt.strftime(dt_fmt),
-                        "Easting": df["Easting"].map(lambda v: f"{v:.3f}"),
-                        "Northing": df["Northing"].map(lambda v: f"{v:.3f}"),
-                    }
-                )
-                qinsy_path = (
-                    out_dir / f"{base_prefix}_POS_{sensor_slug}_{rate_tag}_UTM.txt"
-                )
-                qinsy_df.to_csv(qinsy_path, index=False)
-                result.position_files.append(qinsy_path)
-                emit_log(
-                    log,
-                    "success",
-                    f"Saved Position [{series.label}, {role_tag}] ({len(df)} epochs): {qinsy_path.name}",
-                )
-
-                if config.export_full_metadata:
-                    full_df = pd.DataFrame(
-                        {
-                            "Datetime": pd.to_datetime(df["Datetime"]).dt.strftime(
-                                dt_fmt
-                            ),
-                            "Lat": df["Lat"].map(lambda v: f"{v:.8f}"),
-                            "Lon": df["Lon"].map(lambda v: f"{v:.8f}"),
-                            "Height": df["Height"].map(lambda v: f"{v:.3f}"),
-                            "Easting": df["Easting"].map(lambda v: f"{v:.3f}"),
-                            "Northing": df["Northing"].map(lambda v: f"{v:.3f}"),
-                            "SOG": df["SOG"].map(lambda v: f"{v:.3f}"),
-                            "COG": df["COG"].map(lambda v: f"{v:.3f}"),
-                            "FixQuality": df["FixQuality"].map(lambda v: f"{v:.3f}"),
-                        }
-                    )
-                    full_path = (
-                        out_dir / f"{base_prefix}_POS_{sensor_slug}_{rate_tag}_Full.csv"
-                    )
-                    full_df.to_csv(full_path, index=False)
-                    result.position_files.append(full_path)
-
-                summary_lines.append(
-                    f"Position ID {s_id} ({series.label}, {role_tag}): "
-                    f"{len(df)} epochs -> {qinsy_path.name}"
-                )
-
-    # 3. Heading & Motion (#SKM) -> Heading .txt, Motion (Roll/Pitch/Heave) .txt, and full Attitude CSV
     if config.extract_heading or config.extract_motion:
-        if not bundle.heading_series:
-            emit_log(
-                log,
-                "warning",
-                "No #SKM heading/motion records found in input KMALL file(s).",
-            )
-            if config.extract_heading:
-                summary_lines.append("Heading Sensors: 0 found")
-            if config.extract_motion:
-                summary_lines.append("Motion Sensors: 0 found")
-        else:
-            for s_id, series in bundle.heading_series.items():
-                df = series.data
-                if df.empty:
-                    continue
-                role_tag = "Primary" if series.is_active else "Secondary"
-                sensor_slug = f"{role_tag}_ID{s_id}"
-                dt_col = pd.to_datetime(df["Datetime"]).dt.strftime(dt_fmt)
+        _export_heading_and_motion(
+            bundle,
+            config,
+            out_dir=out_dir,
+            base_prefix=base_prefix,
+            dt_fmt=dt_fmt,
+            rate_tag=rate_tag,
+            result=result,
+            summary_lines=summary_lines,
+            log=log,
+        )
 
-                if config.extract_heading:
-                    hdg_df = pd.DataFrame(
-                        {
-                            "Datetime": dt_col,
-                            "Heading": df["Heading"].map(lambda v: f"{v:.4f}"),
-                        }
-                    )
-                    hdg_path = (
-                        out_dir / f"{base_prefix}_HDG_{sensor_slug}_{rate_tag}.txt"
-                    )
-                    hdg_df.to_csv(hdg_path, index=False)
-                    result.heading_files.append(hdg_path)
-                    emit_log(
-                        log,
-                        "success",
-                        f"Saved Heading [{series.label}, {role_tag}] ({len(df)} epochs): {hdg_path.name}",
-                    )
-                    summary_lines.append(
-                        f"Heading ID {s_id} ({series.label}, {role_tag}): "
-                        f"{len(df)} epochs -> {hdg_path.name}"
-                    )
-
-                if config.extract_motion:
-                    mot_df = pd.DataFrame(
-                        {
-                            "Datetime": dt_col,
-                            "Roll": df["Roll"].map(lambda v: f"{v:.4f}"),
-                            "Pitch": df["Pitch"].map(lambda v: f"{v:.4f}"),
-                            "Heave": df["Heave"].map(lambda v: f"{v:.4f}"),
-                        }
-                    )
-                    mot_path = (
-                        out_dir / f"{base_prefix}_MOT_{sensor_slug}_{rate_tag}.txt"
-                    )
-                    mot_df.to_csv(mot_path, index=False)
-                    result.motion_files.append(mot_path)
-                    emit_log(
-                        log,
-                        "success",
-                        f"Saved Motion [{series.label}, {role_tag}] ({len(df)} epochs): {mot_path.name}",
-                    )
-                    summary_lines.append(
-                        f"Motion ID {s_id} ({series.label}, {role_tag}): "
-                        f"{len(df)} epochs -> {mot_path.name}"
-                    )
-
-                if config.export_full_metadata:
-                    att_df = pd.DataFrame(
-                        {
-                            "Datetime": dt_col,
-                            "Heading": df["Heading"].map(lambda v: f"{v:.4f}"),
-                            "Roll": df["Roll"].map(lambda v: f"{v:.4f}"),
-                            "Pitch": df["Pitch"].map(lambda v: f"{v:.4f}"),
-                            "Heave": df["Heave"].map(lambda v: f"{v:.4f}"),
-                        }
-                    )
-                    att_path = (
-                        out_dir / f"{base_prefix}_ATT_{sensor_slug}_{rate_tag}_Full.csv"
-                    )
-                    att_df.to_csv(att_path, index=False)
-                    if config.extract_heading:
-                        result.heading_files.append(att_path)
-                    else:
-                        result.motion_files.append(att_path)
-
-    # 3b. MBES Swath Coverage (#MRZ) statistics summary (combined + per RX transducer)
     if config.extract_coverage:
-        if not bundle.coverage_series:
-            emit_log(
-                log,
-                "warning",
-                "No valid #MRZ MBES coverage swaths found in input KMALL file(s).",
-            )
-            summary_lines.append("MBES Coverage (#MRZ): 0 valid swaths found")
-        else:
-            cov_items = []
-            combined_cov = build_combined_coverage_series(bundle.coverage_series)
-            if combined_cov is not None:
-                cov_items.append(combined_cov)
-            cov_items.extend(
-                cov_series
-                for _rx_id, cov_series in sorted(bundle.coverage_series.items())
-            )
-            for cov_series in cov_items:
-                cov_stats = compute_kmall_coverage_stats(cov_series)
-                if cov_stats is None:
-                    continue
-                result.coverage_stats.append(cov_stats)
-                ratio_str = (
-                    f", {cov_stats.coverage_ratio:.2f}x depth"
-                    if cov_stats.coverage_ratio is not None
-                    else ""
-                )
-                id_tag = "All RX" if cov_stats.rx_id < 0 else f"RX ID {cov_stats.rx_id}"
-                cov_line = (
-                    f"MBES Coverage [{cov_stats.label}, {id_tag}]: "
-                    f"{cov_stats.swath_count:,} pings | "
-                    f"width median {cov_stats.median_width_m:.1f} m / "
-                    f"mean {cov_stats.mean_width_m:.1f} m "
-                    f"(P5-P95 {cov_stats.p05_width_m:.1f} - {cov_stats.p95_width_m:.1f} m) | "
-                    f"Port mean {cov_stats.mean_port_reach_m:.1f} m / "
-                    f"Stbd mean {cov_stats.mean_stbd_reach_m:.1f} m | "
-                    f"depth median {cov_stats.median_depth_m:.1f} m "
-                    f"({cov_stats.min_depth_m:.1f} - {cov_stats.max_depth_m:.1f} m)"
-                    f"{ratio_str}"
-                )
-                summary_lines.append(cov_line)
-                emit_log(log, "success", cov_line)
-            if not config.save_map:
-                emit_log(
-                    log,
-                    "info",
-                    "Track Map HTML export is disabled; MBES coverage stats saved to summary text file.",
-                )
+        _summarize_coverage_series(
+            bundle,
+            config,
+            result=result,
+            summary_lines=summary_lines,
+            log=log,
+        )
 
-    # 4. Interactive Vessel Navigation Track (& MBES Coverage) Map HTML
-    if config.save_map:
-        has_track_data = bool(bundle.position_series)
-        has_cov_data = config.extract_coverage and bool(bundle.coverage_series)
-        if not (has_track_data or has_cov_data):
-            emit_log(
-                log,
-                "warning",
-                "No #SPO position or #MRZ coverage records found for Vessel Track Map HTML.",
-            )
-        else:
-            map_path = out_dir / f"{base_prefix}_Track_Map.html"
-            written_map = write_kmall_track_map_html(
-                bundle.position_series,
-                map_path,
-                svp_casts=bundle.svp_casts if config.extract_svp else None,
-                coverage_series=(
-                    bundle.coverage_series if config.extract_coverage else None
-                ),
-                title=f"KMALL Navigation Track — {Path(config.input_path).name}",
-                system_model=bundle.installation.system_model,
-                source_name=Path(config.input_path).name,
-                files_scanned=len(bundle.source_files),
-                log=log,
-            )
-            if written_map is not None:
-                result.map_html_file = written_map
-                summary_lines.append(f"Track Map HTML: {written_map.name}")
-                emit_log(log, "success", f"Saved vessel track map HTML: {written_map}")
-
-    # 5. Interactive Motion Time-Series HTML (Roll, Pitch, Heave)
-    if config.save_motion_html:
-        has_motion_rows = any(not s.data.empty for s in bundle.heading_series.values())
-        if not has_motion_rows:
-            emit_log(
-                log,
-                "warning",
-                "No #SKM motion records found for Interactive Motion Plot HTML.",
-            )
-        else:
-            motion_html_path = out_dir / f"{base_prefix}_Motion_Plot.html"
-            include_js: bool | str = True if config.offline_html else "cdn"
-            motion_fig = make_kmall_motion_plotly_figure(
-                bundle.heading_series,
-                title=f"KMALL Vessel Motion — {Path(config.input_path).name}",
-                system_model=bundle.installation.system_model,
-                source_name=Path(config.input_path).name,
-                resample_1hz=config.resample_1hz,
-            )
-            motion_fig.write_html(str(motion_html_path), include_plotlyjs=include_js)
-            result.motion_html_file = motion_html_path
-            summary_lines.append(f"Motion Plot HTML: {motion_html_path.name}")
-            emit_log(
-                log,
-                "success",
-                f"Saved interactive motion plot HTML: {motion_html_path}",
-            )
-
-    # 6. MBS Runtime Parameters (#IOP) -> HTML + Markdown reports
-    if config.extract_runtime:
-        if bundle.runtime_summary is None or not bundle.runtime_summary.intervals:
-            emit_log(
-                log,
-                "warning",
-                "No #IOP runtime parameter records found in input KMALL file(s).",
-            )
-            summary_lines.append("MBS Runtime Parameters: 0 #IOP packets found")
-        else:
-            rt_html, rt_md = write_runtime_parameters_reports(
-                bundle.runtime_summary,
-                out_dir,
-                base_prefix,
-                title=f"MBS Runtime Parameters — {Path(config.input_path).name}",
-                system_model=bundle.installation.system_model,
-                source_name=Path(config.input_path).name,
-                files_scanned=len(bundle.source_files),
-            )
-            result.runtime_html_file = rt_html
-            result.runtime_md_file = rt_md
-            rt = bundle.runtime_summary
-            summary_lines.append(
-                f"MBS Runtime Parameters: {len(rt.intervals)} interval(s), "
-                f"{len(rt.changing_param_keys)} changed / {len(rt.constant_params)} constant "
-                f"-> {rt_html.name}, {rt_md.name}"
-            )
-            emit_log(
-                log,
-                "success",
-                f"Saved MBS runtime parameters ({len(rt.intervals)} interval(s), "
-                f"{len(rt.changing_param_keys)} changed): {rt_html.name}, {rt_md.name}",
-            )
+    _export_visual_and_runtime_reports(
+        bundle,
+        config,
+        out_dir=out_dir,
+        base_prefix=base_prefix,
+        source_name=source_name,
+        result=result,
+        summary_lines=summary_lines,
+        log=log,
+    )
 
     summary_path = out_dir / f"{base_prefix}_kmall_summary.txt"
     summary_path.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")

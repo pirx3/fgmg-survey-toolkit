@@ -57,6 +57,9 @@ _BEAUFORT_BINS: tuple[float, ...] = (
     12.0,
     float("inf"),
 )
+_HOURS_PER_DAY = 24.0
+_COMPASS_SECTOR_COUNT = len(COMPASS_16_DEGREES)
+_AXIS_PADDING_DEFAULT = 5.0
 
 
 @dataclass(slots=True)
@@ -146,7 +149,7 @@ def compute_wind_force_shares(
     if recording_interval_hours <= 0:
         raise ValueError("recording_interval_hours must be positive.")
 
-    records_per_day = 24.0 / recording_interval_hours
+    records_per_day = _HOURS_PER_DAY / recording_interval_hours
     ordered_labels = make_beaufort_labels(units)
     non_calm_bins = list(_BEAUFORT_BINS[1:])  # [0, 2, 4, 6, 8, 10, 12, inf]
     non_calm_labels = ordered_labels[1:]
@@ -154,7 +157,7 @@ def compute_wind_force_shares(
     # Count all calm observations (speed == 0) regardless of directionStr
     valid_speed = df_weather["speed"].dropna()
     calm_count = int((valid_speed == 0).sum())
-    calm_days_per_sector = (calm_count / records_per_day) / 16.0
+    calm_days_per_sector = (calm_count / records_per_day) / float(_COMPASS_SECTOR_COUNT)
 
     # Directional non-calm observations (speed > 0 and valid 16-point compass label)
     directional = df_weather[
@@ -194,6 +197,47 @@ def compute_wind_force_shares(
     return result
 
 
+def _format_date_span(
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    date_format: str,
+) -> str:
+    return f"{start.strftime(date_format)} – {end.strftime(date_format)}"
+
+
+def _compute_seastate_durations(
+    df_weather: pd.DataFrame,
+    records_per_day: float,
+) -> pd.DataFrame:
+    df_ss = df_weather[["date", "seaState"]].dropna()
+    if df_ss.empty:
+        return pd.DataFrame(columns=["seaState", "date", "Duration"])
+    grouped = df_ss.groupby("seaState")["date"].count().reset_index()
+    grouped["Duration"] = grouped["date"] / records_per_day
+    return grouped
+
+
+def _configure_compass_polar_axes(
+    ax: PolarAxes,
+    *,
+    title: str,
+    subtitle: str,
+) -> None:
+    ax.set_theta_direction(-1)
+    ax.set_theta_zero_location("N")
+    ax.set_xticks(
+        np.linspace(0.0, 2.0 * np.pi, num=_COMPASS_SECTOR_COUNT, endpoint=False)
+    )
+    ax.set_xticklabels(list(COMPASS_16_LABELS), fontsize=8)
+    ax.tick_params(axis="y", labelsize=8)
+    ax.grid(
+        visible=True, color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.8
+    )
+    ax.set_facecolor(FACECOLOR_DEFAULT)
+    ax.set_rlabel_position(ax.get_rlabel_position() + 10)
+    ax.set_title(f"{title}\n{subtitle}\n", fontsize=12, weight="bold")
+
+
 def _make_polar_bar_figure(
     directions_deg: np.ndarray,
     values: np.ndarray,
@@ -204,22 +248,12 @@ def _make_polar_bar_figure(
 ) -> Figure:
     fig, ax_raw = plt.subplots(figsize=(8.0, 8.0), subplot_kw={"polar": True})
     ax = cast(PolarAxes, ax_raw)
-    ax.set_theta_direction(-1)
-    ax.set_theta_zero_location("N")
 
     theta = np.deg2rad(directions_deg)
-    bar_width = (2.0 * np.pi / 16.0) * 0.78
+    bar_width = (2.0 * np.pi / float(_COMPASS_SECTOR_COUNT)) * 0.78
     ax.bar(theta, values, width=bar_width, bottom=0.0, alpha=0.72, color=color)
 
-    ax.set_xticks(np.linspace(0.0, 2.0 * np.pi, num=16, endpoint=False))
-    ax.set_xticklabels(list(COMPASS_16_LABELS), fontsize=8)
-    ax.tick_params(axis="y", labelsize=8)
-    ax.grid(
-        visible=True, color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.8
-    )
-    ax.set_facecolor(FACECOLOR_DEFAULT)
-    ax.set_rlabel_position(ax.get_rlabel_position() + 10)
-    ax.set_title(f"{title}\n{subtitle}\n", fontsize=12, weight="bold")
+    _configure_compass_polar_axes(ax, title=title, subtitle=subtitle)
     fig.tight_layout()
     return fig
 
@@ -236,13 +270,10 @@ def _make_wind_force_shares_figure(
     colors = cmap(np.linspace(0.1, 0.92, max(1, n_cols)))
 
     theta = np.deg2rad(wind_force_df.index.to_numpy(dtype=float))
-    bar_width = 2.0 * np.pi / 16.0
+    bar_width = 2.0 * np.pi / float(_COMPASS_SECTOR_COUNT)
 
     fig, ax_raw = plt.subplots(figsize=(8.5, 8.0), subplot_kw={"polar": True})
     ax = cast(PolarAxes, ax_raw)
-    ax.set_theta_direction(-1)
-    ax.set_theta_zero_location("N")
-    ax.set_facecolor(FACECOLOR_DEFAULT)
 
     bottom = np.zeros(len(wind_force_df), dtype=float)
     for idx, col in enumerate(wind_force_df.columns):
@@ -260,17 +291,10 @@ def _make_wind_force_shares_figure(
         )
         bottom = bottom + vals
 
-    ax.set_xticks(np.linspace(0.0, 2.0 * np.pi, num=16, endpoint=False))
-    ax.set_xticklabels(list(COMPASS_16_LABELS), fontsize=8)
-    ax.tick_params(axis="y", labelsize=8)
-    ax.grid(
-        visible=True, color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.8
-    )
-    ax.set_rlabel_position(ax.get_rlabel_position() + 10)
+    _configure_compass_polar_axes(ax, title=title, subtitle=subtitle)
     max_total = float(bottom.max()) if bottom.size > 0 else 1.0
     ax.set_ylim(0.0, max(0.1, max_total * 1.12))
     ax.legend(loc="upper right", bbox_to_anchor=(1.22, 1.08), fontsize=8, frameon=True)
-    ax.set_title(f"{title}\n{subtitle}\n", fontsize=12, weight="bold")
     fig.tight_layout()
     return fig
 
@@ -286,12 +310,8 @@ def _make_seastate_figure(
     if df_ss.empty:
         return None
 
-    grouped = df_ss.groupby("seaState")["date"].count().reset_index()
-    grouped["Duration"] = grouped["date"] / records_per_day
-    date_span = (
-        f"{df_ss['date'].min().strftime(date_format)} – "
-        f"{df_ss['date'].max().strftime(date_format)}"
-    )
+    grouped = _compute_seastate_durations(df_ss, records_per_day)
+    date_span = _format_date_span(df_ss["date"].min(), df_ss["date"].max(), date_format)
 
     fig, ax = plt.subplots(figsize=(8.5, 5.5))
     bars = ax.bar(
@@ -363,16 +383,14 @@ def _make_temp_pressure_figure(
         labels.extend(["Min Temp (°C)", "Mean Temp (°C)", "Max Temp (°C)"])
         t_min = float(df_temp["temperature"].min())
         t_max = float(df_temp["temperature"].max())
-        ax.set_ylim(t_min - 5.0, t_max + 5.0)
+        ax.set_ylim(t_min - _AXIS_PADDING_DEFAULT, t_max + _AXIS_PADDING_DEFAULT)
         ax.set_ylabel("Air Temperature (°C)", fontsize=9)
-        date_span = (
-            f"{df_temp.index.min().strftime(date_format)} – "
-            f"{df_temp.index.max().strftime(date_format)}"
+        date_span = _format_date_span(
+            df_temp.index.min(), df_temp.index.max(), date_format
         )
     else:
-        date_span = (
-            f"{df_pres.index.min().strftime(date_format)} – "
-            f"{df_pres.index.max().strftime(date_format)}"
+        date_span = _format_date_span(
+            df_pres.index.min(), df_pres.index.max(), date_format
         )
 
     if not df_pres.empty:
@@ -390,7 +408,7 @@ def _make_temp_pressure_figure(
         ax2.set_ylabel("Air Pressure (hPa)", fontsize=9, color="#7e22ce")
         p_min = float(pres_12h.min())
         p_max = float(pres_12h.max())
-        ax2.set_ylim(p_min - 5.0, p_max + 5.0)
+        ax2.set_ylim(p_min - _AXIS_PADDING_DEFAULT, p_max + _AXIS_PADDING_DEFAULT)
 
     ax.set_xlabel("Date", fontsize=9)
     ax.xaxis.set_major_formatter(DateFormatter("%d-%m"))
@@ -439,40 +457,19 @@ def _make_wind_speed_kn_figure(
     )
     ax.set_facecolor(FACECOLOR_DEFAULT)
     ax.legend(loc="upper right", fontsize=8)
-    date_span = (
-        f"{df_kn['date'].min().strftime(date_format)} – "
-        f"{df_kn['date'].max().strftime(date_format)}"
-    )
+    date_span = _format_date_span(df_kn["date"].min(), df_kn["date"].max(), date_format)
     ax.set_title(f"Wind Speed (kn)\n{date_span}", fontsize=12, weight="bold")
     fig.autofmt_xdate()
     fig.tight_layout()
     return fig
 
 
-def make_weather_plotly_figure(
+def _add_weather_plotly_traces(
+    fig: go.Figure,
     df_weather: pd.DataFrame,
     wind_force_df: pd.DataFrame,
-    stats: WeatherSummaryStats,
     config: WeatherPlotsConfig,
-) -> go.Figure:
-    """Build an interactive multi-panel Plotly HTML weather dashboard."""
-    fig = make_subplots(
-        rows=2,
-        cols=2,
-        specs=[
-            [{"type": "polar"}, {"type": "xy"}],
-            [{"type": "xy"}, {"type": "xy", "secondary_y": True}],
-        ],
-        vertical_spacing=0.14,
-        horizontal_spacing=0.10,
-        subplot_titles=(
-            "Wind Force Shares (Days by Direction)",
-            "Sea State Distribution (Days)",
-            "Wind Speed (kn)",
-            "Air Temperature (°C) & Pressure (hPa)",
-        ),
-    )
-
+) -> None:
     # 1. Stacked polar wind force shares
     theta_labels = list(COMPASS_16_LABELS)
     for col in wind_force_df.columns:
@@ -487,15 +484,13 @@ def make_weather_plotly_figure(
         )
 
     # 2. Sea state distribution
-    records_per_day = 24.0 / config.recording_interval_hours
-    df_ss = df_weather[["date", "seaState"]].dropna()
-    if not df_ss.empty:
-        ss_grouped = df_ss.groupby("seaState")["date"].count().reset_index()
-        ss_grouped["Days"] = ss_grouped["date"] / records_per_day
+    records_per_day = _HOURS_PER_DAY / config.recording_interval_hours
+    ss_grouped = _compute_seastate_durations(df_weather, records_per_day)
+    if not ss_grouped.empty:
         fig.add_trace(
             go.Bar(
                 x=ss_grouped["seaState"].astype(str),
-                y=ss_grouped["Days"],
+                y=ss_grouped["Duration"],
                 name="Sea State (Days)",
                 marker_color=config.bar_color,
             ),
@@ -548,9 +543,36 @@ def make_weather_plotly_figure(
             secondary_y=True,
         )
 
+
+def make_weather_plotly_figure(
+    df_weather: pd.DataFrame,
+    wind_force_df: pd.DataFrame,
+    stats: WeatherSummaryStats,
+    config: WeatherPlotsConfig,
+) -> go.Figure:
+    """Build an interactive multi-panel Plotly HTML weather dashboard."""
+    fig = make_subplots(
+        rows=2,
+        cols=2,
+        specs=[
+            [{"type": "polar"}, {"type": "xy"}],
+            [{"type": "xy"}, {"type": "xy", "secondary_y": True}],
+        ],
+        vertical_spacing=0.14,
+        horizontal_spacing=0.10,
+        subplot_titles=(
+            "Wind Force Shares (Days by Direction)",
+            "Sea State Distribution (Days)",
+            "Wind Speed (kn)",
+            "Air Temperature (°C) & Pressure (hPa)",
+        ),
+    )
+
+    _add_weather_plotly_traces(fig, df_weather, wind_force_df, config)
+
     subtitle = (
         f"Vessel: {config.vessel} | "
-        f"{stats.date_min:%d %b %Y} – {stats.date_max:%d %b %Y} | "
+        f"{_format_date_span(stats.date_min, stats.date_max, '%d %b %Y')} | "
         f"{stats.total_records} records ({stats.total_days:.1f} days) | "
         f"Calm: {stats.calm_records} | VAR: {stats.var_records}"
     )
@@ -580,42 +602,15 @@ def make_weather_plotly_figure(
     return fig
 
 
-def run_weather_plots(
-    config: WeatherPlotsConfig,
-    *,
-    log: LogCallback | None = None,
-    progress: ProgressCallback | None = None,
-    cancel_event: threading.Event | None = None,
-) -> WeatherPlotsResult:
-    """Read a BOL-Weather `.xlsx` sheet and generate PDF, PNGs, CSV summary, and interactive HTML."""
-    check_cancelled(cancel_event)
-
-    if config.recording_interval_hours <= 0:
-        raise ValueError("Recording interval must be greater than 0 hours.")
-
-    out_dir = Path(config.output_folder)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    df = read_bol_weather_excel(
-        config.excel_path,
-        sheet_name=config.sheet_name,
-        segment=config.segment,
-        start_date=config.start_date,
-        end_date=config.end_date,
-        log=log,
-    )
-    if progress:
-        progress(20)
-
-    records_per_day = 24.0 / config.recording_interval_hours
-
-    df_dir = df[df["directionStr"].isin(COMPASS_LABEL_TO_DEG)].copy()
-    df_dir["direction"] = df_dir["directionStr"].map(COMPASS_LABEL_TO_DEG)
-
+def _compute_weather_summary_stats(
+    df: pd.DataFrame,
+    df_dir: pd.DataFrame,
+    records_per_day: float,
+) -> WeatherSummaryStats:
     calm_count = int((df["speed"].dropna() == 0).sum())
     var_count = int((df["directionStr"] == "VAR").sum())
 
-    stats = WeatherSummaryStats(
+    return WeatherSummaryStats(
         total_records=int(len(df)),
         directional_wind_records=int(len(df_dir)),
         calm_records=calm_count,
@@ -634,33 +629,18 @@ def run_weather_plots(
             float(df["airPressure"].mean()) if df["airPressure"].notna().any() else None
         ),
     )
-    emit_log(
-        log,
-        "info",
-        f"Summary: {stats.total_records} records ({stats.total_days:.1f} days) | "
-        f"Directional: {stats.directional_wind_records} | Calm (0 Bft): {stats.calm_records} | "
-        f"VAR: {stats.var_records}",
-    )
 
-    wind_force_df = compute_wind_force_shares(
-        df,
-        recording_interval_hours=config.recording_interval_hours,
-        units=config.units,
-    )
-    if progress:
-        progress(35)
 
-    date_span = (
-        f"{stats.date_min.strftime(config.date_format)} – "
-        f"{stats.date_max.strftime(config.date_format)}"
-    )
-    seg_prefix = (
-        "All_Segments"
-        if not config.segment.strip()
-        else "".join(config.segment.upper().split())
-    )
-    timestamp = make_timestamp_prefix()
-
+def _build_weather_matplotlib_figures(
+    df: pd.DataFrame,
+    df_dir: pd.DataFrame,
+    wind_force_df: pd.DataFrame,
+    *,
+    records_per_day: float,
+    date_span: str,
+    config: WeatherPlotsConfig,
+    log: LogCallback | None = None,
+) -> list[tuple[str, Figure]]:
     figures: list[tuple[str, Figure]] = []
     if not df_dir.empty and df_dir["speed"].notna().any():
         avg_by_dir = df_dir.groupby("direction")["speed"].mean().dropna()
@@ -746,10 +726,19 @@ def run_weather_plots(
 
     if not figures:
         raise ValueError("No valid weather data columns available to plot.")
+    return figures
 
-    if progress:
-        progress(65)
 
+def _save_weather_matplotlib_outputs(
+    figures: list[tuple[str, Figure]],
+    out_dir: Path,
+    *,
+    timestamp: str,
+    seg_prefix: str,
+    config: WeatherPlotsConfig,
+    log: LogCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[Path | None, list[Path]]:
     pdf_path: Path | None = None
     png_paths: list[Path] = []
     pdf_metadata = build_pdf_metadata(
@@ -778,6 +767,89 @@ def run_weather_plots(
     finally:
         for _slug, fig in figures:
             plt.close(fig)
+
+    return pdf_path, png_paths
+
+
+def run_weather_plots(
+    config: WeatherPlotsConfig,
+    *,
+    log: LogCallback | None = None,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> WeatherPlotsResult:
+    """Read a BOL-Weather `.xlsx` sheet and generate PDF, PNGs, CSV summary, and interactive HTML."""
+    check_cancelled(cancel_event)
+
+    if config.recording_interval_hours <= 0:
+        raise ValueError("Recording interval must be greater than 0 hours.")
+
+    out_dir = Path(config.output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    df = read_bol_weather_excel(
+        config.excel_path,
+        sheet_name=config.sheet_name,
+        segment=config.segment,
+        start_date=config.start_date,
+        end_date=config.end_date,
+        log=log,
+    )
+    if progress:
+        progress(20)
+
+    records_per_day = _HOURS_PER_DAY / config.recording_interval_hours
+
+    df_dir = df[df["directionStr"].isin(COMPASS_LABEL_TO_DEG)].copy()
+    df_dir["direction"] = df_dir["directionStr"].map(COMPASS_LABEL_TO_DEG)
+
+    stats = _compute_weather_summary_stats(df, df_dir, records_per_day)
+    emit_log(
+        log,
+        "info",
+        f"Summary: {stats.total_records} records ({stats.total_days:.1f} days) | "
+        f"Directional: {stats.directional_wind_records} | Calm (0 Bft): {stats.calm_records} | "
+        f"VAR: {stats.var_records}",
+    )
+
+    wind_force_df = compute_wind_force_shares(
+        df,
+        recording_interval_hours=config.recording_interval_hours,
+        units=config.units,
+    )
+    if progress:
+        progress(35)
+
+    date_span = _format_date_span(stats.date_min, stats.date_max, config.date_format)
+    seg_prefix = (
+        "All_Segments"
+        if not config.segment.strip()
+        else "".join(config.segment.upper().split())
+    )
+    timestamp = make_timestamp_prefix()
+
+    figures = _build_weather_matplotlib_figures(
+        df,
+        df_dir,
+        wind_force_df,
+        records_per_day=records_per_day,
+        date_span=date_span,
+        config=config,
+        log=log,
+    )
+
+    if progress:
+        progress(65)
+
+    pdf_path, png_paths = _save_weather_matplotlib_outputs(
+        figures,
+        out_dir,
+        timestamp=timestamp,
+        seg_prefix=seg_prefix,
+        config=config,
+        log=log,
+        cancel_event=cancel_event,
+    )
 
     if progress:
         progress(85)

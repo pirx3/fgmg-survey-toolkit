@@ -11,6 +11,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from matplotlib.axes import Axes
 from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
@@ -41,6 +42,7 @@ from fgmg_survey_toolkit.core.reporting import (
     GRID_COLOR,
     add_optional_logos,
     build_pdf_metadata,
+    build_report_suptitle,
     create_a4_figure,
     escape_plotly_hover,
     escape_plotly_html,
@@ -56,6 +58,27 @@ def _has_nonzero_series(df: pd.DataFrame, column: str) -> bool:
         return False
     series = df[column].dropna()
     return not series.empty and bool((series != 0).any())
+
+
+def _format_stat_triplet(
+    label: str,
+    unit: str,
+    min_val: float | None,
+    max_val: float | None,
+    mean_val: float | None,
+) -> str | None:
+    if (
+        min_val is not None
+        and max_val is not None
+        and mean_val is not None
+        and any(v != 0 for v in (min_val, max_val, mean_val))
+    ):
+        return (
+            f"\n\nMin {label}: {min_val:.1f} {unit}\n"
+            f"Max {label}: {max_val:.1f} {unit}\n"
+            f"Mean {label}: {mean_val:.1f} {unit}"
+        )
+    return None
 
 
 def _build_header_blocks(stats: SvpStats, title: str) -> tuple[str, str, str]:
@@ -85,37 +108,61 @@ def _build_header_blocks(stats: SvpStats, title: str) -> tuple[str, str, str]:
     if stats.bottom_sv is not None:
         right_parts.append(f"\nSV at max Depth: {stats.bottom_sv:.1f} m/s")
 
-    if (
-        stats.min_temp is not None
-        and stats.max_temp is not None
-        and stats.mean_temp is not None
-        and any(v != 0 for v in (stats.min_temp, stats.max_temp, stats.mean_temp))
-    ):
-        right_parts.append(
-            f"\n\nMin Temp: {stats.min_temp:.1f} °C\n"
-            f"Max Temp: {stats.max_temp:.1f} °C\n"
-            f"Mean Temp: {stats.mean_temp:.1f} °C"
-        )
+    temp_block = _format_stat_triplet(
+        "Temp", "°C", stats.min_temp, stats.max_temp, stats.mean_temp
+    )
+    if temp_block is not None:
+        right_parts.append(temp_block)
 
-    if (
-        stats.min_sal is not None
-        and stats.max_sal is not None
-        and stats.mean_sal is not None
-        and any(v != 0 for v in (stats.min_sal, stats.max_sal, stats.mean_sal))
-    ):
-        right_parts.append(
-            f"\n\nMin Salinity: {stats.min_sal:.1f} psu\n"
-            f"Max Salinity: {stats.max_sal:.1f} psu\n"
-            f"Mean Salinity: {stats.mean_sal:.1f} psu"
-        )
+    sal_block = _format_stat_triplet(
+        "Salinity", "psu", stats.min_sal, stats.max_sal, stats.mean_sal
+    )
+    if sal_block is not None:
+        right_parts.append(sal_block)
 
-    sup_parts = [title]
-    if stats.project_name:
-        sup_parts.append(stats.project_name)
-    if stats.client_name:
-        sup_parts.append(stats.client_name)
+    super_title = build_report_suptitle(
+        title,
+        project_name=stats.project_name or "",
+        client_name=stats.client_name or "",
+    )
+    return super_title, "".join(left_parts), "".join(right_parts)
 
-    return "\n\n".join(sup_parts), "".join(left_parts), "".join(right_parts)
+
+def _add_secondary_profile_axis(
+    ax_primary: Axes,
+    pos: tuple[float, float, float, float],
+    vals: np.ndarray,
+    depth: np.ndarray,
+    *,
+    color: str,
+    xlabel: str,
+    tick_labelcolor: str,
+    xlim_pad: tuple[float, float],
+    show_grid: bool,
+    spine_outward: float | None = None,
+) -> Any:
+    ax_sec = ax_primary.twiny()
+    ax_sec.set_position(pos)
+    (line,) = ax_sec.plot(
+        vals,
+        depth,
+        color=color,
+        linewidth=2.0,
+        linestyle="solid",
+        alpha=0.8,
+    )
+    if show_grid:
+        ax_sec.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
+    if spine_outward is not None:
+        ax_sec.spines["top"].set_position(("outward", spine_outward))
+    ax_sec.set_xlabel(xlabel, fontsize=7)
+    ax_sec.tick_params(axis="x", labelcolor=tick_labelcolor, labelsize=7)
+    ax_sec.set_xlim(
+        float(np.nanmin(vals)) - xlim_pad[0],
+        float(np.nanmax(vals)) + xlim_pad[1],
+    )
+    ax_sec.ticklabel_format(style="plain", axis="x")
+    return line
 
 
 def make_svp_figure(
@@ -175,50 +222,34 @@ def make_svp_figure(
 
     has_temp = _has_nonzero_series(df, "Temp")
     if has_temp:
-        temp_vals = df["Temp"].to_numpy()
-        ax_temp = ax_sv.twiny()
-        ax_temp.set_position(pos)
-        (line_temp,) = ax_temp.plot(
-            temp_vals,
+        line_temp = _add_secondary_profile_axis(
+            ax_sv,
+            pos,
+            df["Temp"].to_numpy(),
             depth,
             color=COLOR_TEMP,
-            linewidth=2.0,
-            linestyle="solid",
-            alpha=0.8,
+            xlabel="Temperature (°C)",
+            tick_labelcolor="black",
+            xlim_pad=(2.0, 2.0),
+            show_grid=not has_sv,
         )
-        if not has_sv:
-            ax_temp.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax_temp.set_xlabel("Temperature (°C)", fontsize=7)
-        ax_temp.tick_params(axis="x", labelcolor="black", labelsize=7)
-        ax_temp.set_xlim(
-            float(np.nanmin(temp_vals)) - 2.0, float(np.nanmax(temp_vals)) + 2.0
-        )
-        ax_temp.ticklabel_format(style="plain", axis="x")
         legend_handles.append(line_temp)
         legend_labels.append("Temperature (°C)")
 
     has_sal = _has_nonzero_series(df, "Salinity")
     if has_sal:
-        sal_vals = df["Salinity"].to_numpy()
-        ax_sal = ax_sv.twiny()
-        ax_sal.set_position(pos)
-        (line_sal,) = ax_sal.plot(
-            sal_vals,
+        line_sal = _add_secondary_profile_axis(
+            ax_sv,
+            pos,
+            df["Salinity"].to_numpy(),
             depth,
             color=COLOR_SAL,
-            linewidth=2.0,
-            linestyle="solid",
-            alpha=0.8,
+            xlabel="Salinity (psu)",
+            tick_labelcolor=COLOR_SAL,
+            xlim_pad=(2.0, 3.0),
+            show_grid=not has_sv and not has_temp,
+            spine_outward=30 if has_temp else 0,
         )
-        if not has_sv and not has_temp:
-            ax_sal.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax_sal.spines["top"].set_position(("outward", 30 if has_temp else 0))
-        ax_sal.set_xlabel("Salinity (psu)", fontsize=7)
-        ax_sal.tick_params(axis="x", labelcolor=COLOR_SAL, labelsize=7)
-        ax_sal.set_xlim(
-            float(np.nanmin(sal_vals)) - 2.0, float(np.nanmax(sal_vals)) + 3.0
-        )
-        ax_sal.ticklabel_format(style="plain", axis="x")
         legend_handles.append(line_sal)
         legend_labels.append("Salinity (psu)")
 
@@ -255,83 +286,105 @@ def make_svp_figure(
     return fig
 
 
-def make_svp_plotly_figure(
-    profiles: list[SvpProfile],
+def _build_svp_plotly_layout(
     *,
-    title: str = "Sound Velocity Profile Report",
-) -> go.Figure:
-    """Build an interactive Plotly figure with cleanly spaced multi-axis top labels."""
-    if not profiles:
-        raise ValueError("Cannot build interactive plot with zero profiles")
+    title_text: str,
+    hovermode: str,
+    height: int,
+    margin: dict[str, int],
+    y_top: float,
+    has_temp: bool,
+    has_sal: bool,
+    xaxis3_position: float,
+    legend_y: float,
+    updatemenus: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    layout: dict[str, Any] = {
+        "title": {
+            "text": title_text,
+            "x": 0.5,
+            "y": 0.97,
+            "yref": "container",
+        },
+        "template": "plotly_white",
+        "hovermode": hovermode,
+        "height": height,
+        "margin": margin,
+        "yaxis": {
+            "title": "Depth (m)",
+            "autorange": "reversed",
+            "domain": [0.0, y_top],
+        },
+        "xaxis": {
+            "title": "Sound Velocity (m/s)",
+            "color": COLOR_SV,
+            "anchor": "y",
+            "showline": True,
+            "linecolor": COLOR_SV,
+        },
+        "xaxis2": {
+            "title": {"text": "Temperature (°C)", "standoff": 8},
+            "overlaying": "x",
+            "side": "top",
+            "anchor": "y",
+            "color": COLOR_TEMP,
+            "showgrid": False,
+            "showline": True,
+            "linecolor": COLOR_TEMP,
+            "visible": has_temp,
+        },
+        "xaxis3": {
+            "title": {"text": "Salinity (psu)", "standoff": 8},
+            "overlaying": "x",
+            "side": "top",
+            "anchor": "free",
+            "position": xaxis3_position,
+            "color": COLOR_SAL,
+            "showgrid": False,
+            "showline": True,
+            "linecolor": COLOR_SAL,
+            "visible": has_sal,
+        },
+        "legend": {"orientation": "h", "y": legend_y, "x": 0.0},
+    }
+    if updatemenus is not None:
+        layout["updatemenus"] = updatemenus
+    return layout
 
+
+def _make_single_cast_plotly_figure(profile: SvpProfile, *, title: str) -> go.Figure:
     fig = go.Figure()
+    has_temp = _has_nonzero_series(profile.data, "Temp")
+    has_sal = _has_nonzero_series(profile.data, "Salinity")
+    _add_single_cast_traces(fig, profile, visible=True)
 
-    if len(profiles) == 1:
-        profile = profiles[0]
-        has_temp = _has_nonzero_series(profile.data, "Temp")
-        has_sal = _has_nonzero_series(profile.data, "Salinity")
-        _add_single_cast_traces(fig, profile, visible=True)
-
-        y_top = (
-            0.84
-            if (has_temp and has_sal)
-            else (0.92 if (has_temp or has_sal) else 0.98)
-        )
-        subtitle = _plotly_subtitle(profile.stats)
-        fig.update_layout(
-            title={
-                "text": (
-                    f"{escape_plotly_html(title)}"
-                    f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
-                ),
-                "x": 0.5,
-                "y": 0.97,
-                "yref": "container",
-            },
-            template="plotly_white",
+    y_top = (
+        0.84 if (has_temp and has_sal) else (0.92 if (has_temp or has_sal) else 0.98)
+    )
+    subtitle = _plotly_subtitle(profile.stats)
+    fig.update_layout(
+        **_build_svp_plotly_layout(
+            title_text=(
+                f"{escape_plotly_html(title)}"
+                f"<br><sup>{escape_plotly_html(subtitle)}</sup>"
+            ),
             hovermode="y unified",
             height=820,
             margin={"t": 150, "b": 75, "l": 80, "r": 60},
-            yaxis={
-                "title": "Depth (m)",
-                "autorange": "reversed",
-                "domain": [0.0, y_top],
-            },
-            xaxis={
-                "title": "Sound Velocity (m/s)",
-                "color": COLOR_SV,
-                "anchor": "y",
-                "showline": True,
-                "linecolor": COLOR_SV,
-            },
-            xaxis2={
-                "title": {"text": "Temperature (°C)", "standoff": 8},
-                "overlaying": "x",
-                "side": "top",
-                "anchor": "y",
-                "color": COLOR_TEMP,
-                "showgrid": False,
-                "showline": True,
-                "linecolor": COLOR_TEMP,
-                "visible": has_temp,
-            },
-            xaxis3={
-                "title": {"text": "Salinity (psu)", "standoff": 8},
-                "overlaying": "x",
-                "side": "top",
-                "anchor": "free",
-                "position": 0.96 if has_temp else y_top,
-                "color": COLOR_SAL,
-                "showgrid": False,
-                "showline": True,
-                "linecolor": COLOR_SAL,
-                "visible": has_sal,
-            },
-            legend={"orientation": "h", "y": -0.1, "x": 0.0},
+            y_top=y_top,
+            has_temp=has_temp,
+            has_sal=has_sal,
+            xaxis3_position=0.96 if has_temp else y_top,
+            legend_y=-0.1,
         )
-        return fig
+    )
+    return fig
 
-    # Multi-cast interactive figure: "All Casts (SV Overlay)" + per-cast dropdown
+
+def _make_multi_cast_plotly_figure(
+    profiles: list[SvpProfile], *, title: str
+) -> go.Figure:
+    fig = go.Figure()
     trace_groups: list[tuple[str, str, list[int], bool, bool]] = []
 
     overlay_indices: list[int] = []
@@ -355,10 +408,11 @@ def make_svp_plotly_figure(
         )
         overlay_indices.append(idx)
     safe_title = escape_plotly_html(title)
+    overlay_title = f"{safe_title} — All Casts Overlay ({len(profiles)} profiles)"
     trace_groups.append(
         (
             f"All Casts — SV Overlay ({len(profiles)})",
-            f"{safe_title} — All Casts Overlay ({len(profiles)} profiles)",
+            overlay_title,
             overlay_indices,
             False,
             False,
@@ -415,61 +469,44 @@ def make_svp_plotly_figure(
         )
 
     fig.update_layout(
-        title={
-            "text": f"{safe_title} — All Casts Overlay ({len(profiles)} profiles)",
-            "x": 0.5,
-            "y": 0.97,
-            "yref": "container",
-        },
-        template="plotly_white",
-        hovermode="closest",
-        height=860,
-        margin={"t": 175, "b": 80, "l": 80, "r": 60},
-        yaxis={"title": "Depth (m)", "autorange": "reversed", "domain": [0.0, 0.96]},
-        xaxis={
-            "title": "Sound Velocity (m/s)",
-            "color": COLOR_SV,
-            "anchor": "y",
-            "showline": True,
-            "linecolor": COLOR_SV,
-        },
-        xaxis2={
-            "title": {"text": "Temperature (°C)", "standoff": 8},
-            "overlaying": "x",
-            "side": "top",
-            "anchor": "y",
-            "color": COLOR_TEMP,
-            "showgrid": False,
-            "showline": True,
-            "linecolor": COLOR_TEMP,
-            "visible": False,
-        },
-        xaxis3={
-            "title": {"text": "Salinity (psu)", "standoff": 8},
-            "overlaying": "x",
-            "side": "top",
-            "anchor": "free",
-            "position": 0.95,
-            "color": COLOR_SAL,
-            "showgrid": False,
-            "showline": True,
-            "linecolor": COLOR_SAL,
-            "visible": False,
-        },
-        updatemenus=[
-            {
-                "buttons": buttons,
-                "direction": "down",
-                "showactive": True,
-                "x": 0.0,
-                "xanchor": "left",
-                "y": 1.15,
-                "yanchor": "top",
-            }
-        ],
-        legend={"orientation": "h", "y": -0.11, "x": 0.0},
+        **_build_svp_plotly_layout(
+            title_text=overlay_title,
+            hovermode="closest",
+            height=860,
+            margin={"t": 175, "b": 80, "l": 80, "r": 60},
+            y_top=0.96,
+            has_temp=False,
+            has_sal=False,
+            xaxis3_position=0.95,
+            legend_y=-0.11,
+            updatemenus=[
+                {
+                    "buttons": buttons,
+                    "direction": "down",
+                    "showactive": True,
+                    "x": 0.0,
+                    "xanchor": "left",
+                    "y": 1.15,
+                    "yanchor": "top",
+                }
+            ],
+        )
     )
     return fig
+
+
+def make_svp_plotly_figure(
+    profiles: list[SvpProfile],
+    *,
+    title: str = "Sound Velocity Profile Report",
+) -> go.Figure:
+    """Build an interactive Plotly figure with cleanly spaced multi-axis top labels."""
+    if not profiles:
+        raise ValueError("Cannot build interactive plot with zero profiles")
+
+    if len(profiles) == 1:
+        return _make_single_cast_plotly_figure(profiles[0], title=title)
+    return _make_multi_cast_plotly_figure(profiles, title=title)
 
 
 def _add_single_cast_traces(
@@ -528,6 +565,85 @@ def _plotly_subtitle(stats: SvpStats) -> str:
     if stats.mean_sv is not None:
         parts.append(f"Mean SV: {stats.mean_sv:.1f} m/s")
     return " | ".join(parts)
+
+
+def _export_cast_figures(
+    profile: SvpProfile,
+    svp_path: Path,
+    config: SvpReportConfig,
+    *,
+    out_dir: Path,
+    combined_pdf: PdfPages,
+    pdf_metadata: dict[str, Any],
+    result: SvpReportResult,
+    individual_pdf_files: list[Path],
+    individual_pdf_by_stem: dict[str, Path],
+    individual_png_by_stem: dict[str, Path],
+    log: LogCallback | None = None,
+) -> None:
+    fig = make_svp_figure(
+        profile,
+        title=config.title,
+        company_logo=config.company_logo,
+        client_logo=config.client_logo,
+        log=log,
+    )
+    try:
+        if config.save_png:
+            png_path = out_dir / f"{svp_path.stem}.png"
+            fig.savefig(
+                png_path,
+                format="png",
+                dpi=DPI_DEFAULT,
+                bbox_inches="tight",
+            )
+            result.png_files.append(png_path)
+            individual_png_by_stem[svp_path.stem] = png_path
+            emit_log(log, "info", f"Saved PNG: {png_path.name}")
+
+        combined_pdf.savefig(fig, dpi=DPI_DEFAULT)
+
+        if config.individual_pdfs:
+            ind_pdf_path = out_dir / f"{svp_path.stem}.pdf"
+            with PdfPages(ind_pdf_path, metadata=pdf_metadata) as single_pdf:
+                single_pdf.savefig(fig, dpi=DPI_DEFAULT)
+            individual_pdf_files.append(ind_pdf_path)
+            individual_pdf_by_stem[svp_path.stem] = ind_pdf_path
+            emit_log(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
+    finally:
+        plt.close(fig)
+
+
+def _write_svp_html_outputs(
+    config: SvpReportConfig,
+    *,
+    out_dir: Path,
+    timestamp: str,
+    result: SvpReportResult,
+    individual_html_by_stem: dict[str, Path],
+    log: LogCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> None:
+    include_js: bool | str = True if config.offline_html else "cdn"
+    combined_html_path = out_dir / f"{timestamp}_SVP_Report.html"
+    combined_html_fig = make_svp_plotly_figure(result.profiles, title=config.title)
+    combined_html_fig.write_html(str(combined_html_path), include_plotlyjs=include_js)
+    result.html_files.append(combined_html_path)
+    emit_log(log, "success", f"Saved combined interactive HTML: {combined_html_path}")
+
+    if config.individual_pdfs:
+        for profile in result.profiles:
+            check_cancelled(cancel_event)
+            html_path = out_dir / f"{profile.source_path.stem}.html"
+            html_fig = make_svp_plotly_figure([profile], title=config.title)
+            html_fig.write_html(str(html_path), include_plotlyjs=include_js)
+            result.html_files.append(html_path)
+            individual_html_by_stem[profile.source_path.stem] = html_path
+        emit_log(
+            log,
+            "info",
+            f"Saved {len(result.profiles)} individual interactive HTML file(s)",
+        )
 
 
 def run_svp_report(
@@ -599,37 +715,19 @@ def run_svp_report(
             result.profiles.append(profile)
             result.processed_count += 1
 
-            fig = make_svp_figure(
+            _export_cast_figures(
                 profile,
-                title=config.title,
-                company_logo=config.company_logo,
-                client_logo=config.client_logo,
+                svp_path,
+                config,
+                out_dir=out_dir,
+                combined_pdf=combined_pdf,
+                pdf_metadata=pdf_metadata,
+                result=result,
+                individual_pdf_files=individual_pdf_files,
+                individual_pdf_by_stem=individual_pdf_by_stem,
+                individual_png_by_stem=individual_png_by_stem,
                 log=log,
             )
-            try:
-                if config.save_png:
-                    png_path = out_dir / f"{svp_path.stem}.png"
-                    fig.savefig(
-                        png_path,
-                        format="png",
-                        dpi=DPI_DEFAULT,
-                        bbox_inches="tight",
-                    )
-                    result.png_files.append(png_path)
-                    individual_png_by_stem[svp_path.stem] = png_path
-                    emit_log(log, "info", f"Saved PNG: {png_path.name}")
-
-                combined_pdf.savefig(fig, dpi=DPI_DEFAULT)
-
-                if config.individual_pdfs:
-                    ind_pdf_path = out_dir / f"{svp_path.stem}.pdf"
-                    with PdfPages(ind_pdf_path, metadata=pdf_metadata) as single_pdf:
-                        single_pdf.savefig(fig, dpi=DPI_DEFAULT)
-                    individual_pdf_files.append(ind_pdf_path)
-                    individual_pdf_by_stem[svp_path.stem] = ind_pdf_path
-                    emit_log(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
-            finally:
-                plt.close(fig)
 
             if progress:
                 progress(int((idx / total) * 90))
@@ -661,30 +759,15 @@ def run_svp_report(
 
     check_cancelled(cancel_event)
     if config.save_html:
-        include_js: bool | str = True if config.offline_html else "cdn"
-        combined_html_path = out_dir / f"{timestamp}_SVP_Report.html"
-        combined_html_fig = make_svp_plotly_figure(result.profiles, title=config.title)
-        combined_html_fig.write_html(
-            str(combined_html_path), include_plotlyjs=include_js
+        _write_svp_html_outputs(
+            config,
+            out_dir=out_dir,
+            timestamp=timestamp,
+            result=result,
+            individual_html_by_stem=individual_html_by_stem,
+            log=log,
+            cancel_event=cancel_event,
         )
-        result.html_files.append(combined_html_path)
-        emit_log(
-            log, "success", f"Saved combined interactive HTML: {combined_html_path}"
-        )
-
-        if config.individual_pdfs:
-            for profile in result.profiles:
-                check_cancelled(cancel_event)
-                html_path = out_dir / f"{profile.source_path.stem}.html"
-                html_fig = make_svp_plotly_figure([profile], title=config.title)
-                html_fig.write_html(str(html_path), include_plotlyjs=include_js)
-                result.html_files.append(html_path)
-                individual_html_by_stem[profile.source_path.stem] = html_path
-            emit_log(
-                log,
-                "info",
-                f"Saved {len(result.profiles)} individual interactive HTML file(s)",
-            )
 
     check_cancelled(cancel_event)
     if config.save_map:

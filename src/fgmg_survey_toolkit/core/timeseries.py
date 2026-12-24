@@ -36,6 +36,25 @@ def time_system_label(ts: TimeSystem) -> str:
     return "GPS Time" if ts == "GPS" else "UTC"
 
 
+def _empty_frequency_info(sample_count: int) -> FrequencyInfo:
+    return FrequencyInfo(
+        frequency_hz=0.0,
+        sample_count=sample_count,
+        median_dt_s=0.0,
+        large_gap_count=0,
+        max_gap_s=0.0,
+    )
+
+
+def decimate_indices(n: int, max_points: int) -> list[int]:
+    """Return evenly strided indices covering `[0, n - 1]` with the final index preserved."""
+    stride = max(1, (n + max_points - 1) // max_points)
+    idxs = list(range(0, n, stride))
+    if idxs[-1] != n - 1:
+        idxs.append(n - 1)
+    return idxs
+
+
 def calculate_sampling_frequency(
     datetimes: pd.Series,
     *,
@@ -50,34 +69,14 @@ def calculate_sampling_frequency(
     unique_times = datetimes.dropna().drop_duplicates().sort_values()
     total_count = int(len(unique_times))
     if total_count < 2:
-        return FrequencyInfo(
-            frequency_hz=0.0,
-            sample_count=total_count,
-            median_dt_s=0.0,
-            large_gap_count=0,
-            max_gap_s=0.0,
-        )
+        return _empty_frequency_info(total_count)
 
     diffs = unique_times.diff().dropna().dt.total_seconds()
     positive_diffs = diffs[diffs > 0]
     if positive_diffs.empty:
-        return FrequencyInfo(
-            frequency_hz=0.0,
-            sample_count=total_count,
-            median_dt_s=0.0,
-            large_gap_count=0,
-            max_gap_s=0.0,
-        )
+        return _empty_frequency_info(total_count)
 
     median_dt = float(positive_diffs.median())
-    if median_dt <= 0:
-        return FrequencyInfo(
-            frequency_hz=0.0,
-            sample_count=total_count,
-            median_dt_s=0.0,
-            large_gap_count=0,
-            max_gap_s=0.0,
-        )
 
     freq_hz = 1.0 / median_dt
     gap_threshold = gap_multiplier * median_dt
@@ -156,6 +155,30 @@ def deduplicate_and_sort_timestamps(
             log("warning", f"Dropped {dups} duplicate timestamp(s){target}.")
         out = out.drop_duplicates(subset=["Datetime"], keep="first")
     return out.sort_values("Datetime", kind="mergesort").reset_index(drop=True)
+
+
+def merge_aligned_timestamps(
+    left_df: pd.DataFrame,
+    right_df: pd.DataFrame,
+    *,
+    left_label: str,
+    right_label: str,
+    empty_message: str,
+    log: LogCallback | None = None,
+) -> pd.DataFrame:
+    """Deduplicate, inner-merge on `Datetime` (`one_to_one`), and sort chronologically."""
+    left_clean = deduplicate_and_sort_timestamps(left_df, label=left_label, log=log)
+    right_clean = deduplicate_and_sort_timestamps(right_df, label=right_label, log=log)
+    merged = pd.merge(
+        left_clean,
+        right_clean,
+        on="Datetime",
+        how="inner",
+        validate="one_to_one",
+    )
+    if merged.empty:
+        raise ValueError(empty_message)
+    return merged.sort_values("Datetime", kind="mergesort").reset_index(drop=True)
 
 
 def filter_time_window(

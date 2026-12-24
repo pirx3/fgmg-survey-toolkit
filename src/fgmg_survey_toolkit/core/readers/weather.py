@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 
 import pandas as pd
 
-from fgmg_survey_toolkit.core.models import LogCallback
+from fgmg_survey_toolkit.core.models import LogCallback, emit_log
 
 COMPASS_16_LABELS: tuple[str, ...] = (
     "N",
@@ -61,26 +61,13 @@ def _normalize_date_bound(
     return ts
 
 
-def read_bol_weather_excel(
-    path: Path,
+def _load_bol_sheet(
+    file_path: Path,
     *,
-    sheet_name: str = "BOL-Weather",
-    skip_rows: int = 4,
-    segment: str = "",
-    start_date: str | datetime | None = None,
-    end_date: str | datetime | None = None,
-    log: LogCallback | None = None,
+    sheet_name: str,
+    skip_rows: int,
+    log: LogCallback | None,
 ) -> pd.DataFrame:
-    """Read and clean a Fugro BOL-Weather `.xlsx` sheet using openpyxl.
-
-    Fixes legacy issues:
-    - Parses timestamps before inclusive date-range filtering (handles arbitrary minutes/seconds
-      and single-ended start or end bounds).
-    - Uses ``pd.to_numeric(..., errors="coerce")`` so float precision is preserved and blank
-      cells do not turn entire columns into object strings.
-    - Avoids deprecated ``DataFrame.applymap`` and ``sys.exit``.
-    """
-    file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"BOL Excel file not found: {file_path}")
     if file_path.suffix.lower() != ".xlsx":
@@ -89,8 +76,11 @@ def read_bol_weather_excel(
             "Weather Plots requires modern '.xlsx' workbooks (openpyxl)."
         )
 
-    if log is not None:
-        log("info", f"Reading Excel workbook: {file_path.name} (sheet='{sheet_name}')")
+    emit_log(
+        log,
+        "info",
+        f"Reading Excel workbook: {file_path.name} (sheet='{sheet_name}')",
+    )
 
     try:
         df = pd.read_excel(
@@ -115,11 +105,22 @@ def read_bol_weather_excel(
         raise ValueError(
             f"No rows found in sheet '{sheet_name}' of '{file_path.name}'."
         )
+    return df
 
+
+def _clean_and_filter_weather(
+    df: pd.DataFrame,
+    *,
+    filename: str,
+    segment: str,
+    start_date: str | datetime | None,
+    end_date: str | datetime | None,
+    log: LogCallback | None,
+) -> pd.DataFrame:
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df = df.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
     if df.empty:
-        raise ValueError(f"No valid dates could be parsed from '{file_path.name}'.")
+        raise ValueError(f"No valid dates could be parsed from '{filename}'.")
 
     # Normalize string columns without deprecated applymap
     for str_col in ("segment", "directionStr"):
@@ -151,21 +152,56 @@ def read_bol_weather_excel(
 
     seg_clean = "".join(segment.upper().split())
     if seg_clean:
-        if log is not None:
-            log("info", f"Filtering weather data to segment: {seg_clean}")
+        emit_log(log, "info", f"Filtering weather data to segment: {seg_clean}")
         df = df[df["segment"] == seg_clean]
         if df.empty:
             raise ValueError(
-                f"No weather records found for segment '{seg_clean}' in '{file_path.name}'."
+                f"No weather records found for segment '{seg_clean}' in '{filename}'."
             )
-    elif log is not None:
-        log("info", "Processing all segments.")
+    else:
+        emit_log(log, "info", "Processing all segments.")
 
-    df = df.reset_index(drop=True)
-    if log is not None:
-        log(
-            "info",
-            f"Loaded {len(df)} weather record(s) "
-            f"({df['date'].min():%Y-%m-%d} to {df['date'].max():%Y-%m-%d}).",
-        )
+    return df.reset_index(drop=True)
+
+
+def read_bol_weather_excel(
+    path: Path,
+    *,
+    sheet_name: str = "BOL-Weather",
+    skip_rows: int = 4,
+    segment: str = "",
+    start_date: str | datetime | None = None,
+    end_date: str | datetime | None = None,
+    log: LogCallback | None = None,
+) -> pd.DataFrame:
+    """Read and clean a Fugro BOL-Weather `.xlsx` sheet using openpyxl.
+
+    Fixes legacy issues:
+    - Parses timestamps before inclusive date-range filtering (handles arbitrary minutes/seconds
+      and single-ended start or end bounds).
+    - Uses ``pd.to_numeric(..., errors="coerce")`` so float precision is preserved and blank
+      cells do not turn entire columns into object strings.
+    - Avoids deprecated ``DataFrame.applymap`` and ``sys.exit``.
+    """
+    file_path = Path(path)
+    df = _load_bol_sheet(
+        file_path,
+        sheet_name=sheet_name,
+        skip_rows=skip_rows,
+        log=log,
+    )
+    df = _clean_and_filter_weather(
+        df,
+        filename=file_path.name,
+        segment=segment,
+        start_date=start_date,
+        end_date=end_date,
+        log=log,
+    )
+    emit_log(
+        log,
+        "info",
+        f"Loaded {len(df)} weather record(s) "
+        f"({df['date'].min():%Y-%m-%d} to {df['date'].max():%Y-%m-%d}).",
+    )
     return df

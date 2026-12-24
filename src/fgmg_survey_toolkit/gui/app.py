@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import sys
-from datetime import datetime
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QDateTime, QSettings, Qt, QThread, QUrl
+from PySide6.QtCore import QSettings, Qt, QThread, QUrl
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -23,7 +24,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
-    QDateTimeEdit,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
@@ -51,17 +51,35 @@ from PySide6.QtWidgets import (
 
 from fgmg_survey_toolkit import __version__
 from fgmg_survey_toolkit.core.project import ProjectConfig
-from fgmg_survey_toolkit.core.readers.timeseries import inspect_tabular_ascii
+from fgmg_survey_toolkit.core.readers.timeseries import (
+    TabularAsciiPreview,
+    inspect_tabular_ascii,
+)
 from fgmg_survey_toolkit.gui.cli_builder import build_cli_command
 from fgmg_survey_toolkit.gui.help_page import HelpPageWidget
 from fgmg_survey_toolkit.gui.project_dialog import ProjectSettingsDialog
 from fgmg_survey_toolkit.gui.tool_specs import (
     REGISTERED_TOOLS,
+    ParamKind,
     ParamSpec,
     ToolRunOutput,
     ToolSpec,
 )
+from fgmg_survey_toolkit.gui.widgets import (
+    ColumnMultiSelectWidget,
+    OptionalDateTimeWidget,
+    OptionalFloatWidget,
+    PathPickerWidget,
+)
 from fgmg_survey_toolkit.gui.worker import ToolWorker
+
+__all__ = [
+    "DeclarativeToolForm",
+    "MainWindow",
+    "PathPickerWidget",
+    "RecentProjectsStore",
+    "main",
+]
 
 _LOG_COLORS: dict[str, str] = {
     "info": "#1f2937",
@@ -74,275 +92,251 @@ _SETTINGS_LAST_PROJECT = "project/last_path"
 _SETTINGS_RECENT_PROJECTS = "project/recent_paths"
 _MAX_RECENT_PROJECTS = 8
 _HELP_ITEM_ID = "__help__"
+_DEFAULT_WINDOW_SIZE: tuple[int, int] = (1080, 780)
+_SIDEBAR_SPLITTER_SIZES: list[int] = [215, 865]
+_WORKER_SHUTDOWN_TIMEOUT_MS = 5000
 
 
-class PathPickerWidget(QWidget):
-    """Line edit + native Browse File / Browse Folder buttons with drag-and-drop support."""
+def _path_exists(path: Path | None) -> bool:
+    return path is not None and path.exists()
+
+
+class RecentProjectsStore:
+    """QSettings-backed persistence for the active and recently opened TOML projects."""
 
     def __init__(
         self,
+        settings: QSettings,
         *,
-        allow_file: bool,
-        allow_dir: bool,
-        file_filter: str = "All Files (*)",
-        placeholder: str = "",
-        parent: QWidget | None = None,
+        max_items: int = _MAX_RECENT_PROJECTS,
     ) -> None:
-        super().__init__(parent)
-        self._allow_file = allow_file
-        self._allow_dir = allow_dir
-        self._file_filter = file_filter
-        self.setAcceptDrops(True)
+        self._settings = settings
+        self._max_items = max_items
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+    def get_recent(self) -> list[str]:
+        raw = self._settings.value(_SETTINGS_RECENT_PROJECTS)
+        if isinstance(raw, list):
+            return [str(p) for p in raw if str(p).strip()]
+        if isinstance(raw, str) and raw.strip():
+            return [raw.strip()]
+        return []
 
-        self.line_edit = QLineEdit(self)
-        self.line_edit.setPlaceholderText(placeholder)
-        self.line_edit.setAcceptDrops(False)
-        layout.addWidget(self.line_edit, 1)
+    def get_existing_recent(self) -> list[Path]:
+        return [Path(p) for p in self.get_recent() if Path(p).is_file()]
 
+    def record(self, path: Path) -> None:
+        path_str = str(path.resolve())
+        recent = [p for p in self.get_recent() if p != path_str]
+        recent.insert(0, path_str)
+        self._settings.setValue(_SETTINGS_RECENT_PROJECTS, recent[: self._max_items])
+
+    def get_last(self) -> Path | None:
+        raw_path = self._settings.value(_SETTINGS_LAST_PROJECT)
+        if not raw_path:
+            return None
+        path = Path(str(raw_path))
+        return path if path.is_file() else None
+
+    def set_last(self, path: Path) -> None:
+        self._settings.setValue(_SETTINGS_LAST_PROJECT, str(path))
+
+
+@dataclass(frozen=True, slots=True)
+class _ParamWidgetAdapter:
+    create: Callable[[DeclarativeToolForm, ParamSpec], QWidget]
+    get_value: Callable[[Any], Any]
+    set_value: Callable[[Any, Any], None]
+
+
+def _make_path_picker_factory(
+    *, allow_file: bool, allow_dir: bool
+) -> Callable[[DeclarativeToolForm, ParamSpec], QWidget]:
+    def _create(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+        kwargs: dict[str, Any] = {
+            "allow_file": allow_file,
+            "allow_dir": allow_dir,
+            "placeholder": param.placeholder,
+            "parent": form,
+        }
         if allow_file:
-            btn_file = QPushButton("File…" if allow_dir else "Browse…", self)
-            btn_file.clicked.connect(self._pick_file)
-            layout.addWidget(btn_file)
+            kwargs["file_filter"] = param.file_filter
+        return PathPickerWidget(**kwargs)
 
-        if allow_dir:
-            btn_dir = QPushButton("Folder…" if allow_file else "Browse…", self)
-            btn_dir.clicked.connect(self._pick_folder)
-            layout.addWidget(btn_dir)
+    return _create
 
-    def _accepts_path(self, path: Path) -> bool:
-        if path.is_dir():
-            return self._allow_dir
-        if path.is_file():
-            return self._allow_file
-        return False
 
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        mime = event.mimeData()
-        if mime is not None and mime.hasUrls():
-            for url in mime.urls():
-                if url.isLocalFile() and self._accepts_path(Path(url.toLocalFile())):
-                    event.acceptProposedAction()
-                    return
-        event.ignore()
+def _create_str_widget(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+    edit = QLineEdit(form)
+    edit.setPlaceholderText(param.placeholder)
+    if param.default:
+        edit.setText(str(param.default))
+    return edit
 
-    def dropEvent(self, event: QDropEvent) -> None:
-        mime = event.mimeData()
-        if mime is not None and mime.hasUrls():
-            for url in mime.urls():
-                if url.isLocalFile():
-                    candidate = Path(url.toLocalFile())
-                    if self._accepts_path(candidate):
-                        self.set_text(str(candidate))
-                        event.acceptProposedAction()
-                        return
-        event.ignore()
 
-    def text(self) -> str:
-        return self.line_edit.text().strip()
-
-    def set_text(self, value: str) -> None:
-        self.line_edit.setText(value)
-
-    def _start_dir(self) -> str:
-        current = self.text()
-        if current:
-            p = Path(current)
-            if p.is_dir():
-                return str(p)
-            if p.parent.is_dir():
-                return str(p.parent)
-        return str(Path.home())
-
-    def _pick_file(self) -> None:
-        selected, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select File",
-            self._start_dir(),
-            self._file_filter,
+def _create_enum_widget(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+    combo = QComboBox(form)
+    combo.setEditable(True)
+    combo.addItems(list(param.choices))
+    if param.default:
+        combo.setCurrentText(str(param.default))
+    if param.baseline_target:
+        target_name = param.baseline_target
+        combo.currentTextChanged.connect(
+            lambda text, t=target_name: form._on_baseline_selected(text, t)
         )
-        if selected:
-            self.line_edit.setText(selected)
-
-    def _pick_folder(self) -> None:
-        selected = QFileDialog.getExistingDirectory(
-            self,
-            "Select Folder",
-            self._start_dir(),
-        )
-        if selected:
-            self.line_edit.setText(selected)
+    return combo
 
 
-class OptionalDateTimeWidget(QWidget):
-    """Checkbox-gated UTC datetime selector (returns ISO string or None when unchecked)."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-
-        self.checkbox = QCheckBox("Enable", self)
-        self.dt_edit = QDateTimeEdit(QDateTime.currentDateTimeUtc(), self)
-        self.dt_edit.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
-        self.dt_edit.setCalendarPopup(True)
-        self.dt_edit.setEnabled(False)
-
-        self.checkbox.toggled.connect(self.dt_edit.setEnabled)
-        layout.addWidget(self.checkbox)
-        layout.addWidget(self.dt_edit, 1)
-
-    def value(self) -> str | None:
-        if not self.checkbox.isChecked():
-            return None
-        return self.dt_edit.dateTime().toString("yyyy-MM-ddTHH:mm:ss")
-
-    def set_value(self, raw: str | datetime | None) -> None:
-        if raw is None or (isinstance(raw, str) and not raw.strip()):
-            self.checkbox.setChecked(False)
-            return
-        if isinstance(raw, datetime):
-            text = raw.strftime("%Y-%m-%dT%H:%M:%S")
-        else:
-            text = str(raw).strip()
-        parsed = QDateTime.fromString(text, Qt.DateFormat.ISODate)
-        if parsed.isValid():
-            self.dt_edit.setDateTime(parsed)
-            self.checkbox.setChecked(True)
+def _create_int_widget(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+    spin = QSpinBox(form)
+    spin.setRange(int(param.min_value), int(param.max_value))
+    spin.setValue(int(param.default or 0))
+    return spin
 
 
-class OptionalFloatWidget(QLineEdit):
-    """Line edit returning an optional float (None when blank; supports 0.0 and negatives)."""
-
-    def __init__(self, placeholder: str = "", parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setPlaceholderText(placeholder)
-
-    def value(self) -> float | None:
-        text = self.text().strip().replace(",", ".")
-        if not text:
-            return None
-        try:
-            return float(text)
-        except ValueError as exc:
-            raise ValueError(f"Invalid numeric limit value: '{self.text()}'") from exc
-
-    def set_value(self, raw: Any) -> None:
-        if raw is None or (isinstance(raw, str) and not raw.strip()):
-            self.setText("")
-            return
-        self.setText(str(raw).strip())
+def _create_float_widget(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+    spin = QDoubleSpinBox(form)
+    spin.setRange(param.min_value, param.max_value)
+    spin.setDecimals(param.decimals)
+    spin.setValue(float(param.default or 0.0))
+    return spin
 
 
-class ColumnMultiSelectWidget(QWidget):
-    """Compact checkable multi-column picker populated dynamically from an input ASCII file."""
+def _create_optional_float_widget(
+    form: DeclarativeToolForm, param: ParamSpec
+) -> QWidget:
+    widget = OptionalFloatWidget(placeholder=param.placeholder, parent=form)
+    widget.set_value(param.default)
+    return widget
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._pending_selection: list[str] | None = None
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+def _create_column_select_widget(
+    form: DeclarativeToolForm, param: ParamSpec
+) -> QWidget:
+    combo = QComboBox(form)
+    combo.setEditable(True)
+    combo.addItem(str(param.default or "Auto-detect"))
+    return combo
 
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(6)
 
-        self.btn_all = QPushButton("Select All", self)
-        self.btn_clear = QPushButton("Clear", self)
-        self.btn_reload = QPushButton("Reload Columns", self)
-        self.status_label = QLabel("Select an input file to load columns", self)
-        self.status_label.setStyleSheet("color: #6b7280; font-size: 11px;")
+def _create_column_multi_select_widget(
+    form: DeclarativeToolForm, param: ParamSpec
+) -> QWidget:
+    del param
+    return ColumnMultiSelectWidget(form)
 
-        self.btn_all.clicked.connect(self.select_all)
-        self.btn_clear.clicked.connect(self.clear_selection)
 
-        btn_row.addWidget(self.btn_all)
-        btn_row.addWidget(self.btn_clear)
-        btn_row.addWidget(self.btn_reload)
-        btn_row.addWidget(self.status_label, 1)
-        layout.addLayout(btn_row)
+def _create_bool_widget(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+    checkbox = QCheckBox(form)
+    checkbox.setChecked(bool(param.default))
+    return checkbox
 
-        self.list_widget = QListWidget(self)
-        self.list_widget.setMaximumHeight(135)
-        self.list_widget.setMinimumHeight(72)
-        layout.addWidget(self.list_widget)
 
-    def set_columns(
-        self,
-        columns: list[str],
-        *,
-        selected: list[str] | None = None,
-        status_text: str = "",
-    ) -> None:
-        chosen = selected if selected is not None else self._pending_selection
-        chosen_set = set(chosen) if chosen else None
-        self.list_widget.clear()
-        for col in columns:
-            item = QListWidgetItem(col, self.list_widget)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            check = (
-                Qt.CheckState.Checked
-                if (chosen_set is None or col in chosen_set)
-                else Qt.CheckState.Unchecked
-            )
-            item.setCheckState(check)
-        self._pending_selection = None
-        if status_text:
-            self.status_label.setText(status_text)
-        elif columns:
-            self.status_label.setText(f"{len(columns)} numeric column(s) detected")
-        else:
-            self.status_label.setText("No numeric columns detected")
+def _create_datetime_widget(form: DeclarativeToolForm, param: ParamSpec) -> QWidget:
+    widget = OptionalDateTimeWidget(form)
+    widget.set_value(param.default)
+    return widget
 
-    def select_all(self) -> None:
-        for i in range(self.list_widget.count()):
-            item = self.list_widget.item(i)
-            if item is not None:
-                item.setCheckState(Qt.CheckState.Checked)
 
-    def clear_selection(self) -> None:
-        for i in range(self.list_widget.count()):
-            item = self.list_widget.item(i)
-            if item is not None:
-                item.setCheckState(Qt.CheckState.Unchecked)
+def _set_spin_int(widget: QSpinBox, val: Any) -> None:
+    try:
+        widget.setValue(int(float(val)))
+    except (TypeError, ValueError):
+        pass
 
-    def value(self) -> list[str]:
-        if self.list_widget.count() == 0 and self._pending_selection:
-            return list(self._pending_selection)
-        out: list[str] = []
-        for i in range(self.list_widget.count()):
-            item = self.list_widget.item(i)
-            if item is not None and item.checkState() == Qt.CheckState.Checked:
-                out.append(item.text())
-        return out
 
-    def set_value(self, raw: Any) -> None:
-        if raw is None:
-            return
-        if isinstance(raw, (list, tuple)):
-            cols = [str(c).strip() for c in raw if str(c).strip()]
-        elif isinstance(raw, str):
-            cols = [c.strip() for c in raw.split(",") if c.strip()]
-        else:
-            return
-        if self.list_widget.count() == 0:
-            self._pending_selection = cols
-            return
-        col_set = set(cols)
-        for i in range(self.list_widget.count()):
-            item = self.list_widget.item(i)
-            if item is not None:
-                item.setCheckState(
-                    Qt.CheckState.Checked
-                    if item.text() in col_set
-                    else Qt.CheckState.Unchecked
-                )
+def _set_spin_float(widget: QDoubleSpinBox, val: Any) -> None:
+    try:
+        widget.setValue(float(val))
+    except (TypeError, ValueError):
+        pass
+
+
+def _set_checkbox_bool(widget: QCheckBox, val: Any) -> None:
+    if isinstance(val, str):
+        widget.setChecked(val.lower() in {"1", "true", "yes"})
+    else:
+        widget.setChecked(bool(val))
+
+
+def _get_path_value(widget: PathPickerWidget) -> str:
+    return widget.text()
+
+
+def _set_path_value(widget: PathPickerWidget, val: Any) -> None:
+    widget.set_text(str(val))
+
+
+def _get_combo_value(widget: QComboBox) -> str:
+    return widget.currentText().strip()
+
+
+def _set_combo_value(widget: QComboBox, val: Any) -> None:
+    widget.setCurrentText(str(val))
+
+
+_PARAM_WIDGET_ADAPTERS: dict[ParamKind, _ParamWidgetAdapter] = {
+    "path_file_or_dir": _ParamWidgetAdapter(
+        create=_make_path_picker_factory(allow_file=True, allow_dir=True),
+        get_value=_get_path_value,
+        set_value=_set_path_value,
+    ),
+    "file": _ParamWidgetAdapter(
+        create=_make_path_picker_factory(allow_file=True, allow_dir=False),
+        get_value=_get_path_value,
+        set_value=_set_path_value,
+    ),
+    "folder": _ParamWidgetAdapter(
+        create=_make_path_picker_factory(allow_file=False, allow_dir=True),
+        get_value=_get_path_value,
+        set_value=_set_path_value,
+    ),
+    "str": _ParamWidgetAdapter(
+        create=_create_str_widget,
+        get_value=lambda w: w.text().strip(),
+        set_value=lambda w, v: w.setText(str(v)),
+    ),
+    "enum": _ParamWidgetAdapter(
+        create=_create_enum_widget,
+        get_value=_get_combo_value,
+        set_value=_set_combo_value,
+    ),
+    "int": _ParamWidgetAdapter(
+        create=_create_int_widget,
+        get_value=lambda w: w.value(),
+        set_value=_set_spin_int,
+    ),
+    "float": _ParamWidgetAdapter(
+        create=_create_float_widget,
+        get_value=lambda w: w.value(),
+        set_value=_set_spin_float,
+    ),
+    "optional_float": _ParamWidgetAdapter(
+        create=_create_optional_float_widget,
+        get_value=lambda w: w.value(),
+        set_value=lambda w, v: w.set_value(v),
+    ),
+    "column_select": _ParamWidgetAdapter(
+        create=_create_column_select_widget,
+        get_value=_get_combo_value,
+        set_value=_set_combo_value,
+    ),
+    "column_multi_select": _ParamWidgetAdapter(
+        create=_create_column_multi_select_widget,
+        get_value=lambda w: w.value(),
+        set_value=lambda w, v: w.set_value(v),
+    ),
+    "bool": _ParamWidgetAdapter(
+        create=_create_bool_widget,
+        get_value=lambda w: w.isChecked(),
+        set_value=_set_checkbox_bool,
+    ),
+    "datetime": _ParamWidgetAdapter(
+        create=_create_datetime_widget,
+        get_value=lambda w: w.value(),
+        set_value=lambda w, v: w.set_value(v),
+    ),
+}
 
 
 class DeclarativeToolForm(QWidget):
@@ -448,39 +442,28 @@ class DeclarativeToolForm(QWidget):
         ):
             self._refresh_file_columns(src_name)
 
-    def _refresh_file_columns(self, source_param_name: str) -> None:
-        src_widget = self._widgets.get(source_param_name)
-        if not isinstance(src_widget, PathPickerWidget):
-            return
-        raw_path = src_widget.text().strip()
-        if not raw_path:
-            return
-        file_path = Path(raw_path)
-        if not file_path.is_file():
-            return
-
+    def _read_parse_options(self) -> tuple[int, int, str | None]:
         header_w = self._widgets.get("header_row")
         start_w = self._widgets.get("value_start_row")
         sep_w = self._widgets.get("separator")
         header_row = header_w.value() if isinstance(header_w, QSpinBox) else 1
         start_row = start_w.value() if isinstance(start_w, QSpinBox) else 2
         sep_override = sep_w.text().strip() if isinstance(sep_w, QLineEdit) else ""
+        return header_row, start_row, sep_override or None
 
-        try:
-            preview = inspect_tabular_ascii(
-                file_path,
-                header_row=header_row,
-                value_start_row=start_row,
-                separator=sep_override or None,
-            )
-        except Exception as exc:
-            for param in self.tool.params:
-                if param.source_file_param == source_param_name:
-                    w = self._widgets.get(param.name)
-                    if isinstance(w, ColumnMultiSelectWidget):
-                        w.set_columns([], status_text=f"Could not inspect file: {exc}")
-            return
+    def _show_column_inspect_error(
+        self, source_param_name: str, exc: Exception
+    ) -> None:
+        for param in self.tool.params:
+            if param.source_file_param != source_param_name:
+                continue
+            widget = self._widgets.get(param.name)
+            if isinstance(widget, ColumnMultiSelectWidget):
+                widget.set_columns([], status_text=f"Could not inspect file: {exc}")
 
+    def _apply_column_preview(
+        self, source_param_name: str, preview: TabularAsciiPreview
+    ) -> None:
         for param in self.tool.params:
             if param.source_file_param != source_param_name:
                 continue
@@ -512,6 +495,31 @@ class DeclarativeToolForm(QWidget):
                     ),
                 )
 
+    def _refresh_file_columns(self, source_param_name: str) -> None:
+        src_widget = self._widgets.get(source_param_name)
+        if not isinstance(src_widget, PathPickerWidget):
+            return
+        raw_path = src_widget.text().strip()
+        if not raw_path:
+            return
+        file_path = Path(raw_path)
+        if not file_path.is_file():
+            return
+
+        header_row, start_row, separator = self._read_parse_options()
+        try:
+            preview = inspect_tabular_ascii(
+                file_path,
+                header_row=header_row,
+                value_start_row=start_row,
+                separator=separator,
+            )
+        except Exception as exc:
+            self._show_column_inspect_error(source_param_name, exc)
+            return
+
+        self._apply_column_preview(source_param_name, preview)
+
     def _on_toggle_advanced(self, checked: bool) -> None:
         self._adv_container.setVisible(checked)
         self._adv_toggle.setArrowType(
@@ -519,143 +527,29 @@ class DeclarativeToolForm(QWidget):
         )
 
     def _create_widget(self, param: ParamSpec) -> QWidget:
-        widget: QWidget
-        if param.kind == "path_file_or_dir":
-            widget = PathPickerWidget(
-                allow_file=True,
-                allow_dir=True,
-                file_filter=param.file_filter,
-                placeholder=param.placeholder,
-                parent=self,
-            )
-        elif param.kind == "file":
-            widget = PathPickerWidget(
-                allow_file=True,
-                allow_dir=False,
-                file_filter=param.file_filter,
-                placeholder=param.placeholder,
-                parent=self,
-            )
-        elif param.kind == "folder":
-            widget = PathPickerWidget(
-                allow_file=False,
-                allow_dir=True,
-                placeholder=param.placeholder,
-                parent=self,
-            )
-        elif param.kind == "str":
-            edit = QLineEdit(self)
-            edit.setPlaceholderText(param.placeholder)
-            if param.default:
-                edit.setText(str(param.default))
-            widget = edit
-        elif param.kind == "enum":
-            combo = QComboBox(self)
-            combo.setEditable(True)
-            combo.addItems(list(param.choices))
-            if param.default:
-                combo.setCurrentText(str(param.default))
-            if param.baseline_target:
-                target_name = param.baseline_target
-                combo.currentTextChanged.connect(
-                    lambda text, t=target_name: self._on_baseline_selected(text, t)
-                )
-            widget = combo
-        elif param.kind == "int":
-            int_spin = QSpinBox(self)
-            int_spin.setRange(int(param.min_value), int(param.max_value))
-            int_spin.setValue(int(param.default or 0))
-            widget = int_spin
-        elif param.kind == "float":
-            float_spin = QDoubleSpinBox(self)
-            float_spin.setRange(param.min_value, param.max_value)
-            float_spin.setDecimals(param.decimals)
-            float_spin.setValue(float(param.default or 0.0))
-            widget = float_spin
-        elif param.kind == "optional_float":
-            opt_float = OptionalFloatWidget(placeholder=param.placeholder, parent=self)
-            opt_float.set_value(param.default)
-            widget = opt_float
-        elif param.kind == "column_select":
-            col_combo = QComboBox(self)
-            col_combo.setEditable(True)
-            col_combo.addItem(str(param.default or "Auto-detect"))
-            widget = col_combo
-        elif param.kind == "column_multi_select":
-            col_multi = ColumnMultiSelectWidget(self)
-            widget = col_multi
-        elif param.kind == "bool":
-            checkbox = QCheckBox(self)
-            checkbox.setChecked(bool(param.default))
-            widget = checkbox
-        elif param.kind == "datetime":
-            dt_widget = OptionalDateTimeWidget(self)
-            dt_widget.set_value(param.default)
-            widget = dt_widget
-        else:
+        adapter = _PARAM_WIDGET_ADAPTERS.get(param.kind)
+        if adapter is None:
             raise ValueError(f"Unsupported parameter kind: {param.kind}")
-
+        widget = adapter.create(self, param)
         if param.help_text:
             widget.setToolTip(param.help_text)
         return widget
 
     def get_values(self) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        for param in self.tool.params:
-            widget = self._widgets[param.name]
-            if isinstance(widget, PathPickerWidget):
-                values[param.name] = widget.text()
-            elif isinstance(widget, OptionalFloatWidget):
-                values[param.name] = widget.value()
-            elif isinstance(widget, ColumnMultiSelectWidget):
-                values[param.name] = widget.value()
-            elif isinstance(widget, QLineEdit):
-                values[param.name] = widget.text().strip()
-            elif isinstance(widget, QComboBox):
-                values[param.name] = widget.currentText().strip()
-            elif isinstance(widget, QSpinBox):
-                values[param.name] = widget.value()
-            elif isinstance(widget, QDoubleSpinBox):
-                values[param.name] = widget.value()
-            elif isinstance(widget, QCheckBox):
-                values[param.name] = widget.isChecked()
-            elif isinstance(widget, OptionalDateTimeWidget):
-                values[param.name] = widget.value()
-        return values
+        return {
+            param.name: _PARAM_WIDGET_ADAPTERS[param.kind].get_value(
+                self._widgets[param.name]
+            )
+            for param in self.tool.params
+        }
 
     def set_values(self, data: dict[str, Any]) -> None:
         for param in self.tool.params:
             if param.name not in data or data[param.name] is None:
                 continue
-            val = data[param.name]
-            widget = self._widgets[param.name]
-            if isinstance(widget, PathPickerWidget):
-                widget.set_text(str(val))
-            elif isinstance(widget, OptionalFloatWidget):
-                widget.set_value(val)
-            elif isinstance(widget, ColumnMultiSelectWidget):
-                widget.set_value(val)
-            elif isinstance(widget, QLineEdit):
-                widget.setText(str(val))
-            elif isinstance(widget, QComboBox):
-                widget.setCurrentText(str(val))
-            elif isinstance(widget, QSpinBox):
-                try:
-                    widget.setValue(int(float(val)))
-                except (TypeError, ValueError):
-                    pass
-            elif isinstance(widget, QDoubleSpinBox):
-                try:
-                    widget.setValue(float(val))
-                except (TypeError, ValueError):
-                    pass
-            elif isinstance(widget, QCheckBox):
-                if isinstance(val, str):
-                    widget.setChecked(val.lower() in {"1", "true", "yes"})
-                else:
-                    widget.setChecked(bool(val))
-            elif isinstance(widget, OptionalDateTimeWidget):
-                widget.set_value(val)
+            _PARAM_WIDGET_ADAPTERS[param.kind].set_value(
+                self._widgets[param.name], data[param.name]
+            )
 
     def _on_baseline_selected(self, baseline_name: str, target_param: str) -> None:
         if self._active_project is None:
@@ -733,10 +627,11 @@ class MainWindow(QMainWindow):
     def __init__(self, settings: QSettings | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"FGMG Survey Toolkit v{__version__}")
-        self.resize(1080, 780)
+        self.resize(*_DEFAULT_WINDOW_SIZE)
         self.setAcceptDrops(True)
 
         self._settings = settings or QSettings("FGMG", "SurveyToolkit")
+        self._recent_store = RecentProjectsStore(self._settings)
         self._tools: dict[str, ToolSpec] = {t.tool_id: t for t in REGISTERED_TOOLS}
         self._forms: dict[str, DeclarativeToolForm] = {}
         self._current_tool: ToolSpec = REGISTERED_TOOLS[0]
@@ -756,8 +651,25 @@ class MainWindow(QMainWindow):
         outer.setSpacing(0)
         self.setCentralWidget(container)
 
-        # Top Project Bar
-        project_bar = QFrame(container)
+        outer.addWidget(self._build_project_bar(container))
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, container)
+        outer.addWidget(splitter, 1)
+
+        self._build_sidebar(splitter)
+
+        self._right_stack = QStackedWidget(splitter)
+        workspace = self._build_workspace(self._right_stack)
+        self._help_page = HelpPageWidget(self._right_stack)
+        self._right_stack.addWidget(workspace)
+        self._right_stack.addWidget(self._help_page)
+        self._right_stack.setCurrentIndex(0)
+
+        splitter.setSizes(_SIDEBAR_SPLITTER_SIZES)
+        self._tool_list.setCurrentRow(0)
+
+    def _build_project_bar(self, parent: QWidget) -> QFrame:
+        project_bar = QFrame(parent)
         project_bar.setFrameShape(QFrame.Shape.StyledPanel)
         project_bar.setStyleSheet(
             "QFrame { background-color: #f3f4f6; border-bottom: 1px solid #d1d5db; }"
@@ -799,15 +711,10 @@ class MainWindow(QMainWindow):
         ):
             pb_layout.addWidget(widget)
         self._refresh_recent_menu()
+        return project_bar
 
-        outer.addWidget(project_bar)
-
-        # Main horizontal splitter
-        splitter = QSplitter(Qt.Orientation.Horizontal, container)
-        outer.addWidget(splitter, 1)
-
-        # Left navigation sidebar
-        sidebar = QWidget(splitter)
+    def _build_sidebar(self, parent: QWidget) -> QWidget:
+        sidebar = QWidget(parent)
         sidebar_layout = QVBoxLayout(sidebar)
         sidebar_layout.setContentsMargins(10, 10, 6, 10)
         sidebar_layout.setSpacing(8)
@@ -839,10 +746,10 @@ class MainWindow(QMainWindow):
         hint_label.setStyleSheet("color: #6b7280; font-size: 11px;")
         hint_label.setWordWrap(True)
         sidebar_layout.addWidget(hint_label)
+        return sidebar
 
-        # Right stacked pages: index 0 = Tool workspace, index 1 = Help page
-        self._right_stack = QStackedWidget(splitter)
-        workspace = QWidget(self._right_stack)
+    def _build_workspace(self, parent: QWidget) -> QWidget:
+        workspace = QWidget(parent)
         ws_layout = QVBoxLayout(workspace)
         ws_layout.setContentsMargins(12, 12, 12, 12)
         ws_layout.setSpacing(10)
@@ -855,71 +762,13 @@ class MainWindow(QMainWindow):
         ws_layout.addWidget(self._title_label)
         ws_layout.addWidget(self._desc_label)
 
-        # Scrollable declarative form area
         self._form_scroll = QScrollArea(workspace)
         self._form_scroll.setWidgetResizable(True)
         self._form_scroll.setFrameShape(QFrame.Shape.NoFrame)
         ws_layout.addWidget(self._form_scroll, 3)
 
-        # Action bar
-        action_row = QHBoxLayout()
-        self._btn_run = QPushButton("Run", workspace)
-        self._btn_run.setMinimumHeight(34)
-        self._btn_run.setStyleSheet(
-            "QPushButton { background-color: #012f66; color: white; "
-            "font-weight: 600; padding: 6px 20px; border-radius: 4px; }"
-            "QPushButton:disabled { background-color: #9ca3af; }"
-        )
-        self._btn_run.clicked.connect(self._run_current_tool)
+        ws_layout.addLayout(self._build_action_bar(workspace))
 
-        self._btn_cancel = QPushButton("Cancel", workspace)
-        self._btn_cancel.setMinimumHeight(34)
-        self._btn_cancel.setEnabled(False)
-        self._btn_cancel.clicked.connect(self._cancel_run)
-
-        self._btn_open_folder = QPushButton("Open Output Folder", workspace)
-        self._btn_open_folder.setEnabled(False)
-        self._btn_open_folder.clicked.connect(self._open_output_folder)
-
-        self._btn_open_pdf = QPushButton("Open PDF", workspace)
-        self._btn_open_pdf.setEnabled(False)
-        self._btn_open_pdf.clicked.connect(self._open_primary_pdf)
-
-        self._btn_open_html = QPushButton("Open Interactive HTML", workspace)
-        self._btn_open_html.setEnabled(False)
-        self._btn_open_html.clicked.connect(self._open_primary_html)
-
-        self._btn_open_map = QPushButton("Open Map HTML", workspace)
-        self._btn_open_map.setEnabled(False)
-        self._btn_open_map.clicked.connect(self._open_primary_map)
-
-        self._btn_open_runtime = QPushButton("Open Runtime Params", workspace)
-        self._btn_open_runtime.setEnabled(False)
-        self._btn_open_runtime.setVisible(False)
-        self._btn_open_runtime.clicked.connect(self._open_primary_runtime)
-
-        self._btn_copy_cli = QPushButton("Copy CLI Command", workspace)
-        self._btn_copy_cli.setToolTip(
-            "Copy the equivalent fgmg-survey CLI command for the current form to clipboard."
-        )
-        self._btn_copy_cli.clicked.connect(self._copy_cli_command)
-
-        self._btn_clear_log = QPushButton("Clear Log", workspace)
-        self._btn_clear_log.clicked.connect(self._clear_log)
-
-        action_row.addWidget(self._btn_run)
-        action_row.addWidget(self._btn_cancel)
-        action_row.addWidget(self._btn_open_folder)
-        action_row.addWidget(self._btn_open_pdf)
-        action_row.addWidget(self._btn_open_html)
-        action_row.addWidget(self._btn_open_map)
-        action_row.addWidget(self._btn_open_runtime)
-        action_row.addStretch(1)
-        action_row.addWidget(self._btn_copy_cli)
-        action_row.addWidget(self._btn_clear_log)
-        ws_layout.addLayout(action_row)
-
-        # Progress bar + Log console
         self._progress = QProgressBar(workspace)
         self._progress.setRange(0, 100)
         self._progress.setValue(0)
@@ -933,14 +782,75 @@ class MainWindow(QMainWindow):
         self._log_view.setFont(mono)
         self._log_view.setMinimumHeight(170)
         ws_layout.addWidget(self._log_view, 2)
+        return workspace
 
-        self._help_page = HelpPageWidget(self._right_stack)
-        self._right_stack.addWidget(workspace)
-        self._right_stack.addWidget(self._help_page)
-        self._right_stack.setCurrentIndex(0)
+    def _build_action_bar(self, parent: QWidget) -> QHBoxLayout:
+        action_row = QHBoxLayout()
+        self._btn_run = QPushButton("Run", parent)
+        self._btn_run.setMinimumHeight(34)
+        self._btn_run.setStyleSheet(
+            "QPushButton { background-color: #012f66; color: white; "
+            "font-weight: 600; padding: 6px 20px; border-radius: 4px; }"
+            "QPushButton:disabled { background-color: #9ca3af; }"
+        )
+        self._btn_run.clicked.connect(self._run_current_tool)
 
-        splitter.setSizes([215, 865])
-        self._tool_list.setCurrentRow(0)
+        self._btn_cancel = QPushButton("Cancel", parent)
+        self._btn_cancel.setMinimumHeight(34)
+        self._btn_cancel.setEnabled(False)
+        self._btn_cancel.clicked.connect(self._cancel_run)
+
+        self._btn_open_folder = QPushButton("Open Output Folder", parent)
+        self._btn_open_folder.setEnabled(False)
+        self._btn_open_folder.clicked.connect(
+            lambda: self._open_output_attr("output_folder")
+        )
+
+        self._btn_open_pdf = QPushButton("Open PDF", parent)
+        self._btn_open_pdf.setEnabled(False)
+        self._btn_open_pdf.clicked.connect(
+            lambda: self._open_output_attr("primary_pdf")
+        )
+
+        self._btn_open_html = QPushButton("Open Interactive HTML", parent)
+        self._btn_open_html.setEnabled(False)
+        self._btn_open_html.clicked.connect(
+            lambda: self._open_output_attr("primary_html")
+        )
+
+        self._btn_open_map = QPushButton("Open Map HTML", parent)
+        self._btn_open_map.setEnabled(False)
+        self._btn_open_map.clicked.connect(
+            lambda: self._open_output_attr("primary_map")
+        )
+
+        self._btn_open_runtime = QPushButton("Open Runtime Params", parent)
+        self._btn_open_runtime.setEnabled(False)
+        self._btn_open_runtime.setVisible(False)
+        self._btn_open_runtime.clicked.connect(
+            lambda: self._open_output_attr("primary_runtime_html")
+        )
+
+        self._btn_copy_cli = QPushButton("Copy CLI Command", parent)
+        self._btn_copy_cli.setToolTip(
+            "Copy the equivalent fgmg-survey CLI command for the current form to clipboard."
+        )
+        self._btn_copy_cli.clicked.connect(self._copy_cli_command)
+
+        self._btn_clear_log = QPushButton("Clear Log", parent)
+        self._btn_clear_log.clicked.connect(self._clear_log)
+
+        action_row.addWidget(self._btn_run)
+        action_row.addWidget(self._btn_cancel)
+        action_row.addWidget(self._btn_open_folder)
+        action_row.addWidget(self._btn_open_pdf)
+        action_row.addWidget(self._btn_open_html)
+        action_row.addWidget(self._btn_open_map)
+        action_row.addWidget(self._btn_open_runtime)
+        action_row.addStretch(1)
+        action_row.addWidget(self._btn_copy_cli)
+        action_row.addWidget(self._btn_clear_log)
+        return action_row
 
     # --- Project Management ---
 
@@ -962,58 +872,47 @@ class MainWindow(QMainWindow):
         if mime is not None and mime.hasUrls():
             for url in mime.urls():
                 if url.isLocalFile() and url.toLocalFile().lower().endswith(".toml"):
-                    try:
-                        cfg = ProjectConfig.load(Path(url.toLocalFile()))
-                        self.set_active_project(cfg)
-                        self.append_log(
-                            "info", f"Opened dropped project: {cfg.source_path}"
-                        )
+                    if self._open_project_path(
+                        Path(url.toLocalFile()),
+                        log_prefix="Opened dropped project",
+                    ):
                         event.acceptProposedAction()
-                    except Exception as exc:
-                        QMessageBox.warning(self, "Could Not Open Project", str(exc))
                     return
         event.ignore()
 
     def _get_recent_projects(self) -> list[str]:
-        raw = self._settings.value(_SETTINGS_RECENT_PROJECTS)
-        if isinstance(raw, list):
-            return [str(p) for p in raw if str(p).strip()]
-        if isinstance(raw, str) and raw.strip():
-            return [raw.strip()]
-        return []
+        return self._recent_store.get_recent()
 
     def _record_recent_project(self, path: Path) -> None:
-        path_str = str(path.resolve())
-        recent = [p for p in self._get_recent_projects() if p != path_str]
-        recent.insert(0, path_str)
-        self._settings.setValue(
-            _SETTINGS_RECENT_PROJECTS, recent[:_MAX_RECENT_PROJECTS]
-        )
+        self._recent_store.record(path)
         self._refresh_recent_menu()
 
     def _refresh_recent_menu(self) -> None:
         self._recent_menu.clear()
-        recent = [p for p in self._get_recent_projects() if Path(p).is_file()]
+        recent = self._recent_store.get_existing_recent()
         if not recent:
             empty = QAction("(No recent projects)", self._recent_menu)
             empty.setEnabled(False)
             self._recent_menu.addAction(empty)
             return
-        for path_str in recent:
-            p = Path(path_str)
+        for p in recent:
             action = QAction(f"{p.name}  ({p.parent})", self._recent_menu)
             action.triggered.connect(
                 lambda _checked=False, target=p: self._open_project_path(target)
             )
             self._recent_menu.addAction(action)
 
-    def _open_project_path(self, path: Path) -> None:
+    def _open_project_path(
+        self, path: Path, *, log_prefix: str = "Opened project"
+    ) -> bool:
         try:
             cfg = ProjectConfig.load(path)
             self.set_active_project(cfg)
-            self.append_log("info", f"Opened project: {path}")
+            self.append_log("info", f"{log_prefix}: {cfg.source_path or path}")
+            return True
         except Exception as exc:
             QMessageBox.warning(self, "Could Not Open Project", str(exc))
+            return False
 
     def set_active_project(
         self, project: ProjectConfig, *, remember: bool = True
@@ -1021,7 +920,7 @@ class MainWindow(QMainWindow):
         """Apply a `ProjectConfig` across all loaded forms and update the Project Bar."""
         self._project = project
         if remember and project.source_path is not None:
-            self._settings.setValue(_SETTINGS_LAST_PROJECT, str(project.source_path))
+            self._recent_store.set_last(project.source_path)
             self._record_recent_project(project.source_path)
         self._refresh_project_label()
         for form in self._forms.values():
@@ -1044,11 +943,8 @@ class MainWindow(QMainWindow):
         self._project_label.setText(summary)
 
     def _restore_last_project(self) -> None:
-        raw_path = self._settings.value(_SETTINGS_LAST_PROJECT)
-        if not raw_path:
-            return
-        path = Path(str(raw_path))
-        if not path.is_file():
+        path = self._recent_store.get_last()
+        if path is None:
             return
         try:
             project = ProjectConfig.load(path)
@@ -1076,12 +972,7 @@ class MainWindow(QMainWindow):
         )
         if not path_str:
             return
-        try:
-            cfg = ProjectConfig.load(Path(path_str))
-            self.set_active_project(cfg)
-            self.append_log("info", f"Opened project: {path_str}")
-        except Exception as exc:
-            QMessageBox.warning(self, "Could Not Open Project", str(exc))
+        self._open_project_path(Path(path_str))
 
     def _import_setup_txt(self) -> None:
         path_str, _ = QFileDialog.getOpenFileName(
@@ -1120,7 +1011,7 @@ class MainWindow(QMainWindow):
             if self._worker is not None:
                 self._worker.request_cancel()
             self._thread.quit()
-            if not self._thread.wait(5000):
+            if not self._thread.wait(_WORKER_SHUTDOWN_TIMEOUT_MS):
                 QMessageBox.warning(
                     self,
                     "Processing Still Running",
@@ -1166,7 +1057,7 @@ class MainWindow(QMainWindow):
             if target.suffix.lower() != ".toml":
                 target = target.with_suffix(".toml")
         saved = self._project.save(target)
-        self._settings.setValue(_SETTINGS_LAST_PROJECT, str(saved))
+        self._recent_store.set_last(saved)
         self._record_recent_project(saved)
         self._refresh_project_label()
         self.append_log("info", f"Saved project to {saved}")
@@ -1344,49 +1235,25 @@ class MainWindow(QMainWindow):
 
     def _update_output_buttons(self) -> None:
         out = self._last_output
-        self._btn_open_folder.setEnabled(out is not None and out.output_folder.exists())
-        self._btn_open_pdf.setEnabled(
-            out is not None and out.primary_pdf is not None and out.primary_pdf.exists()
+        self._btn_open_folder.setEnabled(
+            out is not None and _path_exists(out.output_folder)
         )
+        self._btn_open_pdf.setEnabled(out is not None and _path_exists(out.primary_pdf))
         self._btn_open_html.setEnabled(
-            out is not None
-            and out.primary_html is not None
-            and out.primary_html.exists()
+            out is not None and _path_exists(out.primary_html)
         )
-        self._btn_open_map.setEnabled(
-            out is not None and out.primary_map is not None and out.primary_map.exists()
-        )
-        has_runtime = (
-            out is not None
-            and out.primary_runtime_html is not None
-            and out.primary_runtime_html.exists()
-        )
+        self._btn_open_map.setEnabled(out is not None and _path_exists(out.primary_map))
+        has_runtime = out is not None and _path_exists(out.primary_runtime_html)
         self._btn_open_runtime.setVisible(has_runtime)
         self._btn_open_runtime.setEnabled(has_runtime)
 
     def _open_local_path(self, path: Path | None) -> None:
-        if path is not None and path.exists():
+        if _path_exists(path):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
-    def _open_output_folder(self) -> None:
-        if self._last_output:
-            self._open_local_path(self._last_output.output_folder)
-
-    def _open_primary_pdf(self) -> None:
-        if self._last_output:
-            self._open_local_path(self._last_output.primary_pdf)
-
-    def _open_primary_html(self) -> None:
-        if self._last_output:
-            self._open_local_path(self._last_output.primary_html)
-
-    def _open_primary_map(self) -> None:
-        if self._last_output:
-            self._open_local_path(self._last_output.primary_map)
-
-    def _open_primary_runtime(self) -> None:
-        if self._last_output:
-            self._open_local_path(self._last_output.primary_runtime_html)
+    def _open_output_attr(self, attr_name: str) -> None:
+        if self._last_output is not None:
+            self._open_local_path(getattr(self._last_output, attr_name))
 
 
 def main() -> int:

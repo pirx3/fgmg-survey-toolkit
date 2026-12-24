@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import html
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import matplotlib
 import numpy as np
+import plotly.graph_objects as go
 from matplotlib.axes import Axes
+from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 from PIL import Image
@@ -44,6 +47,32 @@ def make_timestamp_prefix(now: datetime | None = None) -> str:
     return dt.strftime("%y%m%d_%H%M%S")
 
 
+def format_duration_seconds(seconds: float) -> str:
+    """Format a duration in seconds as compact human-readable `Xh YYm ZZs` text."""
+    total = max(0, int(round(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {secs:02d}s"
+    if minutes > 0:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
+
+
+def slugify(text: str, default: str = "item") -> str:
+    """Normalize text into a filesystem-safe ASCII slug."""
+    parts: list[str] = []
+    prev_sep = False
+    for ch in text.strip():
+        if ch.isascii() and (ch.isalnum() or ch in ("_", "-")):
+            parts.append(ch)
+            prev_sep = False
+        elif not prev_sep:
+            parts.append("_")
+            prev_sep = True
+    return "".join(parts).strip("_") or default
+
+
 def escape_plotly_html(value: object) -> str:
     """Escape HTML-significant characters for Plotly layout titles and labels."""
     return html.escape(str(value), quote=True)
@@ -67,6 +96,94 @@ def build_pdf_metadata(
         "Title": title,
         "CreationDate": created or datetime.now(),
     }
+
+
+def build_report_suptitle(
+    title: str,
+    *,
+    project_name: str = "",
+    client_name: str = "",
+) -> str:
+    """Build standard 1–3 line Matplotlib figure suptitle from title, project, and client."""
+    parts = [title]
+    if project_name.strip():
+        parts.append(project_name.strip())
+    if client_name.strip():
+        parts.append(client_name.strip())
+    return "\n\n".join(parts)
+
+
+def save_matplotlib_figure_outputs(
+    fig: Figure,
+    pdf_path: Path,
+    *,
+    pdf_metadata: dict[str, Any],
+    save_png: bool = False,
+    dpi: int = DPI_DEFAULT,
+) -> Path | None:
+    """Save an A4 Matplotlib figure to PDF (and optional PNG) and always close it."""
+    png_path: Path | None = None
+    try:
+        if save_png:
+            png_path = pdf_path.with_suffix(".png")
+            fig.savefig(png_path, dpi=dpi)
+        with PdfPages(pdf_path, metadata=pdf_metadata) as pdf:
+            pdf.savefig(fig, dpi=dpi)
+    finally:
+        plt.close(fig)
+    return png_path
+
+
+def add_styled_mpl_table(
+    ax: Axes,
+    *,
+    cell_text: list[list[str]],
+    col_labels: Sequence[str],
+    col_widths: Sequence[float],
+    bbox: Any,
+    header_color: str = "#6788b1",
+    row_loc: Literal["left", "center", "right"] = "right",
+    font_size: int = 7,
+) -> Any:
+    """Attach a consistently styled summary table below a Matplotlib Axes."""
+    tbl = ax.table(
+        cellText=cell_text,
+        colLabels=list(col_labels),
+        loc="bottom",
+        colColours=[header_color] * len(col_labels),
+        cellLoc="center",
+        rowLoc=row_loc,
+        colWidths=list(col_widths),
+        bbox=bbox,
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(font_size)
+    return tbl
+
+
+def build_styled_plotly_table(
+    headers: Sequence[str],
+    cells: Sequence[Sequence[str]],
+    *,
+    header_color: str = COLOR_SV,
+    cell_fill_color: str = "#f8f9fa",
+    font_size: int = 11,
+) -> go.Table:
+    """Build a consistently styled Plotly summary `go.Table` trace."""
+    return go.Table(
+        header={
+            "values": list(headers),
+            "fill_color": header_color,
+            "font": {"color": "white", "size": font_size},
+            "align": "center",
+        },
+        cells={
+            "values": [list(col) for col in cells],
+            "fill_color": cell_fill_color,
+            "font": {"size": font_size},
+            "align": "center",
+        },
+    )
 
 
 def create_a4_figure() -> tuple[Figure, Axes]:

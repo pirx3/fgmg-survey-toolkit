@@ -11,7 +11,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.axes import Axes
 from matplotlib.dates import DateFormatter
 from matplotlib.figure import Figure
 from plotly.subplots import make_subplots
@@ -28,19 +28,22 @@ from fgmg_survey_toolkit.core.reporting import (
     A4_INCHES,
     COLOR_SV,
     COLOR_TEMP,
-    DPI_DEFAULT,
     FACECOLOR_DEFAULT,
     GRID_COLOR,
     add_optional_logos,
+    add_styled_mpl_table,
     build_pdf_metadata,
+    build_report_suptitle,
+    build_styled_plotly_table,
     escape_plotly_html,
     make_timestamp_prefix,
+    save_matplotlib_figure_outputs,
 )
 from fgmg_survey_toolkit.core.timeseries import (
     align_time_systems,
     calculate_sampling_frequency,
-    deduplicate_and_sort_timestamps,
     filter_time_window,
+    merge_aligned_timestamps,
     remove_outliers_sigma,
 )
 
@@ -49,6 +52,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 _SYS_COMPANY_LOGO_LOC: tuple[float, float] = (0.05, 1.62)
 _SYS_CLIENT_LOGO_LOC: tuple[float, float] = (0.91, 1.62)
+_TABLE_HEADER_COLOR = "#6788b1"
+_OUTLIER_SIGMA = 2.0
 
 
 @dataclass(slots=True)
@@ -134,6 +139,15 @@ class SystemComparisonResult:
     html_file: Path | None = None
 
 
+def _basic_series_stats(vals: np.ndarray) -> tuple[float, float, float, float]:
+    return (
+        float(np.mean(vals)),
+        float(np.std(vals, ddof=0) * 2.0),
+        float(np.min(vals)),
+        float(np.max(vals)),
+    )
+
+
 def compute_system_comparison_stats(
     merged_df: pd.DataFrame,
     *,
@@ -150,6 +164,10 @@ def compute_system_comparison_stats(
     ref_vals = merged_df["Value_Reference"].to_numpy(dtype=float)
     delta_vals = merged_df["Delta"].to_numpy(dtype=float)
 
+    main_mean, main_sd2, main_min, main_max = _basic_series_stats(main_vals)
+    ref_mean, ref_sd2, ref_min, ref_max = _basic_series_stats(ref_vals)
+    delta_mean, delta_sd2, delta_min, delta_max = _basic_series_stats(delta_vals)
+
     return SystemComparisonStats(
         observations_count=int(len(merged_df)),
         frequency_hz=freq.frequency_hz,
@@ -157,31 +175,27 @@ def compute_system_comparison_stats(
         start_time=pd.Timestamp(merged_df["Datetime"].min()),
         end_time=pd.Timestamp(merged_df["Datetime"].max()),
         value_label=value_label,
-        main_mean=float(np.mean(main_vals)),
-        main_sd2=float(np.std(main_vals, ddof=0) * 2.0),
-        main_min=float(np.min(main_vals)),
-        main_max=float(np.max(main_vals)),
-        ref_mean=float(np.mean(ref_vals)),
-        ref_sd2=float(np.std(ref_vals, ddof=0) * 2.0),
-        ref_min=float(np.min(ref_vals)),
-        ref_max=float(np.max(ref_vals)),
-        delta_mean=float(np.mean(delta_vals)),
-        delta_sd2=float(np.std(delta_vals, ddof=0) * 2.0),
+        main_mean=main_mean,
+        main_sd2=main_sd2,
+        main_min=main_min,
+        main_max=main_max,
+        ref_mean=ref_mean,
+        ref_sd2=ref_sd2,
+        ref_min=ref_min,
+        ref_max=ref_max,
+        delta_mean=delta_mean,
+        delta_sd2=delta_sd2,
         delta_rms=float(np.sqrt(np.mean(delta_vals**2))),
-        delta_min=float(np.min(delta_vals)),
-        delta_max=float(np.max(delta_vals)),
+        delta_min=delta_min,
+        delta_max=delta_max,
         outliers_removed=outliers_removed,
     )
 
 
-def make_system_comparison_figure(
-    merged_df: pd.DataFrame,
+def _build_comparison_titles(
     stats: SystemComparisonStats,
     config: SystemComparisonConfig,
-    *,
-    log: LogCallback | None = None,
-) -> Figure:
-    """Create a full A4 Matplotlib Figure for two-system comparison (Absolute + Delta)."""
+) -> tuple[str, str, str]:
     left_lines = [f"Vessel: {config.vessel}"]
     if config.location.strip():
         left_lines.append(f"Location: {config.location.strip()}")
@@ -200,35 +214,46 @@ def make_system_comparison_figure(
         f"Total Observations: {stats.observations_count} at {stats.frequency_hz:.1f} Hz"
     )
 
-    sup_parts = [config.title or "System Comparison Report"]
-    if config.project_name.strip():
-        sup_parts.append(config.project_name.strip())
-    if config.client_name.strip():
-        sup_parts.append(config.client_name.strip())
-    super_title = "\n\n".join(sup_parts)
-
-    fig, (ax_abs, ax_delta) = plt.subplots(
-        2, 1, figsize=A4_INCHES, constrained_layout=False
+    super_title = build_report_suptitle(
+        config.title or "System Comparison Report",
+        project_name=config.project_name,
+        client_name=config.client_name,
     )
-    fig.subplots_adjust(left=0.11, right=0.90, top=0.77, bottom=0.15, hspace=0.62)
-    fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
+    return super_title, title_left, title_right
 
-    for ax in (ax_abs, ax_delta):
-        ax.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
-        ax.set_facecolor(FACECOLOR_DEFAULT)
-        ax.tick_params(labelcolor="black", labelsize=7)
-        ax.set_xlabel(f"Time ({stats.time_system_label})", fontsize=7)
-        ax.xaxis.set_major_formatter(DateFormatter("%H:%M"))
 
-    ax_abs.set_title(title_left, loc="left", fontsize=8, y=1.13, pad=0)
-    ax_abs.set_title(title_right, loc="right", fontsize=8, y=1.13, pad=0)
+def _add_comparison_table(
+    ax: Axes,
+    *,
+    cell_text: list[list[str]],
+    col_labels: tuple[str, ...],
+    col_widths: list[float],
+    bbox: tuple[float, float, float, float],
+) -> None:
+    add_styled_mpl_table(
+        ax,
+        cell_text=cell_text,
+        col_labels=col_labels,
+        col_widths=col_widths,
+        bbox=bbox,
+        header_color=_TABLE_HEADER_COLOR,
+        row_loc="left",
+        font_size=7,
+    )
+
+
+def _plot_absolute_panel(
+    ax_abs: Axes,
+    times: np.ndarray,
+    merged_df: pd.DataFrame,
+    stats: SystemComparisonStats,
+    config: SystemComparisonConfig,
+) -> None:
     ax_abs.set_title(
         f"{config.main_name} vs. {config.reference_name}",
         fontsize=8,
         pad=10,
     )
-
-    times = merged_df["Datetime"].to_numpy()
     ax_abs.plot(
         times,
         merged_df["Value_Main"].to_numpy(),
@@ -272,19 +297,22 @@ def make_system_comparison_figure(
             f"{stats.ref_max:.3f}",
         ],
     ]
-    table_abs = ax_abs.table(
-        cellText=abs_rows,
-        colLabels=tbl_cols,
-        loc="bottom",
-        colColours=["#6788b1"] * 5,
-        cellLoc="center",
-        colWidths=[0.36, 0.16, 0.16, 0.16, 0.16],
+    _add_comparison_table(
+        ax_abs,
+        cell_text=abs_rows,
+        col_labels=tbl_cols,
+        col_widths=[0.36, 0.16, 0.16, 0.16, 0.16],
         bbox=(0.0, -0.41, 1.0, 0.27),
     )
-    table_abs.auto_set_font_size(False)
-    table_abs.set_fontsize(7)
 
-    # Bottom subplot: Delta (Main - Reference)
+
+def _plot_delta_panel(
+    ax_delta: Axes,
+    times: np.ndarray,
+    merged_df: pd.DataFrame,
+    stats: SystemComparisonStats,
+    config: SystemComparisonConfig,
+) -> None:
     ax_delta.plot(
         times,
         merged_df["Delta"].to_numpy(),
@@ -317,17 +345,44 @@ def make_system_comparison_figure(
             f"[{stats.delta_min:+.3f}, {stats.delta_max:+.3f}]",
         ]
     ]
-    table_delta = ax_delta.table(
-        cellText=delta_row,
-        colLabels=delta_cols,
-        loc="bottom",
-        colColours=["#6788b1"] * 5,
-        cellLoc="center",
-        colWidths=[0.30, 0.15, 0.17, 0.14, 0.24],
+    _add_comparison_table(
+        ax_delta,
+        cell_text=delta_row,
+        col_labels=delta_cols,
+        col_widths=[0.30, 0.15, 0.17, 0.14, 0.24],
         bbox=(0.0, -0.34, 1.0, 0.19),
     )
-    table_delta.auto_set_font_size(False)
-    table_delta.set_fontsize(7)
+
+
+def make_system_comparison_figure(
+    merged_df: pd.DataFrame,
+    stats: SystemComparisonStats,
+    config: SystemComparisonConfig,
+    *,
+    log: LogCallback | None = None,
+) -> Figure:
+    """Create a full A4 Matplotlib Figure for two-system comparison (Absolute + Delta)."""
+    super_title, title_left, title_right = _build_comparison_titles(stats, config)
+
+    fig, (ax_abs, ax_delta) = plt.subplots(
+        2, 1, figsize=A4_INCHES, constrained_layout=False
+    )
+    fig.subplots_adjust(left=0.11, right=0.90, top=0.77, bottom=0.15, hspace=0.62)
+    fig.suptitle(super_title, fontsize=10, weight="bold", y=0.97)
+
+    for ax in (ax_abs, ax_delta):
+        ax.grid(color=GRID_COLOR, linestyle="dashed", linewidth=0.5, alpha=0.7)
+        ax.set_facecolor(FACECOLOR_DEFAULT)
+        ax.tick_params(labelcolor="black", labelsize=7)
+        ax.set_xlabel(f"Time ({stats.time_system_label})", fontsize=7)
+        ax.xaxis.set_major_formatter(DateFormatter("%H:%M"))
+
+    ax_abs.set_title(title_left, loc="left", fontsize=8, y=1.13, pad=0)
+    ax_abs.set_title(title_right, loc="right", fontsize=8, y=1.13, pad=0)
+
+    times = merged_df["Datetime"].to_numpy()
+    _plot_absolute_panel(ax_abs, times, merged_df, stats, config)
+    _plot_delta_panel(ax_delta, times, merged_df, stats, config)
 
     ax_delta.annotate(
         f"Main file: {config.main_path.name}\nReference file: {config.reference_path.name}",
@@ -347,6 +402,37 @@ def make_system_comparison_figure(
         log=log,
     )
     return fig
+
+
+def _build_comparison_plotly_table(
+    stats: SystemComparisonStats,
+    config: SystemComparisonConfig,
+) -> go.Table:
+    headers = ["Series", "Mean", "SD ±2σ (95%)", "Min", "Max"]
+    cells = [
+        [config.main_name, config.reference_name, "Delta (Main − Ref)"],
+        [
+            f"{stats.main_mean:.4f}",
+            f"{stats.ref_mean:.4f}",
+            f"{stats.delta_mean:+.4f}",
+        ],
+        [
+            f"±{stats.main_sd2:.4f}",
+            f"±{stats.ref_sd2:.4f}",
+            f"±{stats.delta_sd2:.4f}",
+        ],
+        [
+            f"{stats.main_min:.4f}",
+            f"{stats.ref_min:.4f}",
+            f"{stats.delta_min:+.4f}",
+        ],
+        [
+            f"{stats.main_max:.4f}",
+            f"{stats.ref_max:.4f}",
+            f"{stats.delta_max:+.4f}",
+        ],
+    ]
+    return build_styled_plotly_table(headers, cells)
 
 
 def make_system_comparison_plotly_figure(
@@ -381,48 +467,7 @@ def make_system_comparison_plotly_figure(
         ),
     )
 
-    headers = ["Series", "Mean", "SD ±2σ (95%)", "Min", "Max"]
-    cells = [
-        [config.main_name, config.reference_name, "Delta (Main − Ref)"],
-        [
-            f"{stats.main_mean:.4f}",
-            f"{stats.ref_mean:.4f}",
-            f"{stats.delta_mean:+.4f}",
-        ],
-        [
-            f"±{stats.main_sd2:.4f}",
-            f"±{stats.ref_sd2:.4f}",
-            f"±{stats.delta_sd2:.4f}",
-        ],
-        [
-            f"{stats.main_min:.4f}",
-            f"{stats.ref_min:.4f}",
-            f"{stats.delta_min:+.4f}",
-        ],
-        [
-            f"{stats.main_max:.4f}",
-            f"{stats.ref_max:.4f}",
-            f"{stats.delta_max:+.4f}",
-        ],
-    ]
-    fig.add_trace(
-        go.Table(
-            header={
-                "values": headers,
-                "fill_color": "#012f66",
-                "font": {"color": "white", "size": 11},
-                "align": "center",
-            },
-            cells={
-                "values": cells,
-                "fill_color": "#f8f9fa",
-                "font": {"size": 11},
-                "align": "center",
-            },
-        ),
-        row=1,
-        col=1,
-    )
+    fig.add_trace(_build_comparison_plotly_table(stats, config), row=1, col=1)
 
     fig.add_trace(
         go.Scattergl(
@@ -483,19 +528,13 @@ def make_system_comparison_plotly_figure(
     return fig
 
 
-def run_system_comparison(
+def _load_and_merge_systems(
     config: SystemComparisonConfig,
     *,
     log: LogCallback | None = None,
     progress: ProgressCallback | None = None,
     cancel_event: threading.Event | None = None,
-) -> SystemComparisonResult:
-    """Compare two generic ASCII/CSV time-series files and export PDF, PNG, CSV, and HTML."""
-    check_cancelled(cancel_event)
-
-    out_dir = Path(config.output_folder)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
+) -> tuple[pd.DataFrame, str, str, int]:
     main_series = read_generic_timeseries(
         config.main_path,
         role="Main",
@@ -535,29 +574,17 @@ def run_system_comparison(
     df_ref["Value_Reference"] = df_ref["Value_Reference"] + float(
         config.reference_adjustment
     )
-    df_main_clean = deduplicate_and_sort_timestamps(
-        df_main, label=config.main_path.name, log=log
-    )
-    df_ref_clean = deduplicate_and_sort_timestamps(
-        df_ref, label=config.reference_path.name, log=log
-    )
-
-    merged = (
-        pd.merge(
-            df_main_clean,
-            df_ref_clean,
-            on="Datetime",
-            how="inner",
-            validate="one_to_one",
-        )
-        .sort_values("Datetime", kind="mergesort")
-        .reset_index(drop=True)
-    )
-    if merged.empty:
-        raise ValueError(
+    merged = merge_aligned_timestamps(
+        df_main,
+        df_ref,
+        left_label=config.main_path.name,
+        right_label=config.reference_path.name,
+        empty_message=(
             "Main and Reference files have no overlapping timestamps. "
             "Check time systems (UTC vs GPS) and leap seconds."
-        )
+        ),
+        log=log,
+    )
 
     merged = filter_time_window(
         merged,
@@ -576,7 +603,7 @@ def run_system_comparison(
         merged, outliers_removed = remove_outliers_sigma(
             merged,
             columns=["Value_Main", "Value_Reference", "Delta"],
-            sigma=2.0,
+            sigma=_OUTLIER_SIGMA,
             log=log,
         )
         if merged.empty:
@@ -584,22 +611,19 @@ def run_system_comparison(
 
     if progress:
         progress(60)
+    return merged, ts_label, main_series.value_label, outliers_removed
 
-    check_cancelled(cancel_event)
-    stats = compute_system_comparison_stats(
-        merged,
-        time_system_label=ts_label,
-        value_label=main_series.value_label,
-        outliers_removed=outliers_removed,
-        log=log,
-    )
-    emit_log(
-        log,
-        "info",
-        f"Matched {stats.observations_count} epochs ({stats.frequency_hz:.2f} Hz, {ts_label}) | "
-        f"Mean Δ: {stats.delta_mean:+.3f} (±{stats.delta_sd2:.3f} 2σ) | RMS: {stats.delta_rms:.3f}",
-    )
 
+def _export_comparison_outputs(
+    merged: pd.DataFrame,
+    stats: SystemComparisonStats,
+    config: SystemComparisonConfig,
+    out_dir: Path,
+    *,
+    log: LogCallback | None = None,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[Path, Path | None, Path | None, Path | None]:
     now = datetime.now()
     timestamp = make_timestamp_prefix(now)
     report_title = config.title or "System Comparison Report"
@@ -610,20 +634,16 @@ def run_system_comparison(
     )
 
     pdf_path = out_dir / f"{timestamp}_System_Comparison_Report.pdf"
-    png_path: Path | None = None
-
     fig = make_system_comparison_figure(merged, stats, config, log=log)
-    try:
-        if config.save_png:
-            png_path = pdf_path.with_suffix(".png")
-            fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            emit_log(log, "info", f"Saved PNG: {png_path.name}")
-
-        with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
-            pp.savefig(fig, dpi=DPI_DEFAULT)
-        emit_log(log, "success", f"Saved System Comparison PDF: {pdf_path}")
-    finally:
-        plt.close(fig)
+    png_path = save_matplotlib_figure_outputs(
+        fig,
+        pdf_path,
+        pdf_metadata=pdf_metadata,
+        save_png=config.save_png,
+    )
+    if png_path is not None:
+        emit_log(log, "info", f"Saved PNG: {png_path.name}")
+    emit_log(log, "success", f"Saved System Comparison PDF: {pdf_path}")
 
     if progress:
         progress(80)
@@ -646,6 +666,53 @@ def run_system_comparison(
 
     if progress:
         progress(100)
+    return pdf_path, png_path, csv_path, html_path
+
+
+def run_system_comparison(
+    config: SystemComparisonConfig,
+    *,
+    log: LogCallback | None = None,
+    progress: ProgressCallback | None = None,
+    cancel_event: threading.Event | None = None,
+) -> SystemComparisonResult:
+    """Compare two generic ASCII/CSV time-series files and export PDF, PNG, CSV, and HTML."""
+    check_cancelled(cancel_event)
+
+    out_dir = Path(config.output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    merged, ts_label, value_label, outliers_removed = _load_and_merge_systems(
+        config,
+        log=log,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
+
+    check_cancelled(cancel_event)
+    stats = compute_system_comparison_stats(
+        merged,
+        time_system_label=ts_label,
+        value_label=value_label,
+        outliers_removed=outliers_removed,
+        log=log,
+    )
+    emit_log(
+        log,
+        "info",
+        f"Matched {stats.observations_count} epochs ({stats.frequency_hz:.2f} Hz, {ts_label}) | "
+        f"Mean Δ: {stats.delta_mean:+.3f} (±{stats.delta_sd2:.3f} 2σ) | RMS: {stats.delta_rms:.3f}",
+    )
+
+    pdf_path, png_path, csv_path, html_path = _export_comparison_outputs(
+        merged,
+        stats,
+        config,
+        out_dir,
+        log=log,
+        progress=progress,
+        cancel_event=cancel_event,
+    )
 
     return SystemComparisonResult(
         output_folder=out_dir,

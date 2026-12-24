@@ -12,7 +12,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from plotly.subplots import make_subplots
 
@@ -36,10 +36,12 @@ from fgmg_survey_toolkit.core.reporting import (
     GRID_COLOR,
     add_optional_logos,
     build_pdf_metadata,
+    build_report_suptitle,
     create_a4_figure,
     escape_plotly_hover,
     escape_plotly_html,
     make_timestamp_prefix,
+    save_matplotlib_figure_outputs,
 )
 
 matplotlib.use("Agg")
@@ -209,6 +211,53 @@ def _cast_legend_label(stats: SvpStats, role: str) -> str:
     return f"{role} ({Path(stats.filename).stem})"
 
 
+def _build_comparison_headers(
+    p_stats: SvpStats,
+    s_stats: SvpStats,
+    comp_stats: SvpComparisonStats,
+    title: str,
+) -> tuple[str, str, str, str]:
+    title_left = _cast_header_block(p_stats, include_vessel=True)
+    title_right = _cast_header_block(s_stats, include_vessel=False)
+    title_center = (
+        f"Average residual: {comp_stats.mean_diff:+.2f} m/s\n"
+        f"Residual std dev: ± {comp_stats.std_diff:.2f} m/s\n"
+        f"RMS: {comp_stats.rms_diff:.2f} m/s  |  95%: {comp_stats.p95_abs_diff:.2f} m/s"
+    )
+    super_title = build_report_suptitle(
+        title,
+        project_name=p_stats.project_name or "",
+        client_name=p_stats.client_name or "",
+    )
+    return super_title, title_left, title_right, title_center
+
+
+def _add_residual_axis(
+    ax_sv: Axes,
+    pos: tuple[float, float, float, float],
+    comparison_df: pd.DataFrame,
+    comp_stats: SvpComparisonStats,
+) -> Any:
+    ax_res = ax_sv.twiny()
+    ax_res.set_position(pos)
+    (line_res,) = ax_res.plot(
+        comparison_df["Residual_SV"].to_numpy(),
+        comparison_df["Depth"].to_numpy(),
+        color=COLOR_SAL,
+        linewidth=1.8,
+        linestyle="solid",
+        alpha=0.85,
+    )
+    ax_res.axvline(0.0, color=COLOR_SAL, linestyle="dotted", linewidth=0.8, alpha=0.6)
+    ax_res.set_xlabel(
+        "Residual: Primary − Secondary (m/s)", fontsize=7, color=COLOR_SAL
+    )
+    ax_res.tick_params(axis="x", labelcolor=COLOR_SAL, labelsize=7)
+    ax_res.set_xlim(comp_stats.min_diff - 0.5, comp_stats.max_diff + 0.5)
+    ax_res.ticklabel_format(style="plain", axis="x")
+    return line_res
+
+
 def make_svp_comparison_figure(
     primary: SvpProfile,
     secondary: SvpProfile,
@@ -225,20 +274,9 @@ def make_svp_comparison_figure(
     p_stats = primary.stats
     s_stats = secondary.stats
 
-    title_left = _cast_header_block(p_stats, include_vessel=True)
-    title_right = _cast_header_block(s_stats, include_vessel=False)
-    title_center = (
-        f"Average residual: {comp_stats.mean_diff:+.2f} m/s\n"
-        f"Residual std dev: ± {comp_stats.std_diff:.2f} m/s\n"
-        f"RMS: {comp_stats.rms_diff:.2f} m/s  |  95%: {comp_stats.p95_abs_diff:.2f} m/s"
+    super_title, title_left, title_right, title_center = _build_comparison_headers(
+        p_stats, s_stats, comp_stats, title
     )
-
-    sup_parts = [title]
-    if p_stats.project_name:
-        sup_parts.append(p_stats.project_name)
-    if p_stats.client_name:
-        sup_parts.append(p_stats.client_name)
-    super_title = "\n\n".join(sup_parts)
 
     fig, ax_sv = create_a4_figure()
 
@@ -296,25 +334,7 @@ def make_svp_comparison_figure(
     ax_sv.set_xlim(float(np.nanmin(sv_vals)) - 0.5, float(np.nanmax(sv_vals)) + 0.5)
 
     if plot_residuals:
-        ax_res = ax_sv.twiny()
-        ax_res.set_position(pos)
-        (line_res,) = ax_res.plot(
-            comparison_df["Residual_SV"].to_numpy(),
-            comparison_df["Depth"].to_numpy(),
-            color=COLOR_SAL,
-            linewidth=1.8,
-            linestyle="solid",
-            alpha=0.85,
-        )
-        ax_res.axvline(
-            0.0, color=COLOR_SAL, linestyle="dotted", linewidth=0.8, alpha=0.6
-        )
-        ax_res.set_xlabel(
-            "Residual: Primary − Secondary (m/s)", fontsize=7, color=COLOR_SAL
-        )
-        ax_res.tick_params(axis="x", labelcolor=COLOR_SAL, labelsize=7)
-        ax_res.set_xlim(comp_stats.min_diff - 0.5, comp_stats.max_diff + 0.5)
-        ax_res.ticklabel_format(style="plain", axis="x")
+        line_res = _add_residual_axis(ax_sv, pos, comparison_df, comp_stats)
         legend_handles.append(line_res)
         legend_labels.append("Residual (m/s)")
 
@@ -470,6 +490,25 @@ def make_svp_comparison_plotly_figure(
     return fig
 
 
+def _read_cast(
+    path: Path,
+    config: SvpComparisonConfig,
+    *,
+    role_label: str,
+    log: LogCallback | None = None,
+) -> SvpProfile:
+    emit_log(log, "info", f"Reading {role_label} cast: {path.name}")
+    return read_svp_file(
+        path,
+        remove_zero_depth=config.remove_zero_depth,
+        max_depth=config.max_depth,
+        vessel_name=config.vessel,
+        project_name=config.project_name,
+        client_name=config.client_name,
+        log=log,
+    )
+
+
 def run_svp_comparison(
     config: SvpComparisonConfig,
     *,
@@ -483,29 +522,13 @@ def run_svp_comparison(
     out_dir = Path(config.output_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    emit_log(log, "info", f"Reading primary cast: {config.primary_path.name}")
-    primary = read_svp_file(
-        config.primary_path,
-        remove_zero_depth=config.remove_zero_depth,
-        max_depth=config.max_depth,
-        vessel_name=config.vessel,
-        project_name=config.project_name,
-        client_name=config.client_name,
-        log=log,
-    )
+    primary = _read_cast(config.primary_path, config, role_label="primary", log=log)
     if progress:
         progress(25)
 
     check_cancelled(cancel_event)
-    emit_log(log, "info", f"Reading secondary cast: {config.secondary_path.name}")
-    secondary = read_svp_file(
-        config.secondary_path,
-        remove_zero_depth=config.remove_zero_depth,
-        max_depth=config.max_depth,
-        vessel_name=config.vessel,
-        project_name=config.project_name,
-        client_name=config.client_name,
-        log=log,
+    secondary = _read_cast(
+        config.secondary_path, config, role_label="secondary", log=log
     )
     if progress:
         progress(50)
@@ -551,20 +574,24 @@ def run_svp_comparison(
         client_logo=config.client_logo,
         log=log,
     )
-    try:
-        if config.save_png:
-            png_path = (
-                out_dir
-                / f"{config.primary_path.stem}_vs_{config.secondary_path.stem}.png"
-            )
+    if config.save_png:
+        png_path = (
+            out_dir / f"{config.primary_path.stem}_vs_{config.secondary_path.stem}.png"
+        )
+        try:
             fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-            emit_log(log, "info", f"Saved PNG: {png_path.name}")
+        except Exception:
+            plt.close(fig)
+            raise
+        emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
-        with PdfPages(pdf_path, metadata=pdf_metadata) as pp:
-            pp.savefig(fig, dpi=DPI_DEFAULT)
-        emit_log(log, "success", f"Saved comparison PDF: {pdf_path}")
-    finally:
-        plt.close(fig)
+    save_matplotlib_figure_outputs(
+        fig,
+        pdf_path,
+        pdf_metadata=pdf_metadata,
+        save_png=False,
+    )
+    emit_log(log, "success", f"Saved comparison PDF: {pdf_path}")
 
     if progress:
         progress(85)

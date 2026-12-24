@@ -394,24 +394,26 @@ class HelpPageWidget(QWidget):
         self._status_label.setStyleSheet("color: #15803d; font-size: 12px;")
         toolbar.addWidget(self._status_label)
 
-        btn_copy_toml = QPushButton("Copy Sample .toml", self)
-        btn_copy_toml.clicked.connect(
-            lambda: self._copy_text(SAMPLE_TOML_TEMPLATE, "Sample .toml copied!")
+        self._add_copy_button(
+            toolbar,
+            "Copy Sample .toml",
+            SAMPLE_TOML_TEMPLATE,
+            "Sample .toml copied!",
         )
-        btn_copy_txt = QPushButton("Copy Sample Setup .txt", self)
-        btn_copy_txt.clicked.connect(
-            lambda: self._copy_text(
-                SAMPLE_SETUP_TXT_TEMPLATE, "Sample Setup .txt copied!"
-            )
+        self._add_copy_button(
+            toolbar,
+            "Copy Sample Setup .txt",
+            SAMPLE_SETUP_TXT_TEMPLATE,
+            "Sample Setup .txt copied!",
         )
-        btn_copy_tree = QPushButton("Copy Sample Folder Structure", self)
-        btn_copy_tree.setToolTip(
-            "Copy the recommended mobilization folder structure text to clipboard."
-        )
-        btn_copy_tree.clicked.connect(
-            lambda: self._copy_text(
-                SAMPLE_FOLDER_STRUCTURE, "Sample folder structure copied!"
-            )
+        self._add_copy_button(
+            toolbar,
+            "Copy Sample Folder Structure",
+            SAMPLE_FOLDER_STRUCTURE,
+            "Sample folder structure copied!",
+            tooltip=(
+                "Copy the recommended mobilization folder structure text to clipboard."
+            ),
         )
         btn_create_tree = QPushButton("Create Project Folders…", self)
         btn_create_tree.setToolTip(
@@ -419,9 +421,6 @@ class HelpPageWidget(QWidget):
         )
         btn_create_tree.clicked.connect(self._create_folder_structure)
 
-        toolbar.addWidget(btn_copy_toml)
-        toolbar.addWidget(btn_copy_txt)
-        toolbar.addWidget(btn_copy_tree)
         toolbar.addWidget(btn_create_tree)
         layout.addLayout(toolbar)
 
@@ -429,6 +428,22 @@ class HelpPageWidget(QWidget):
         self.browser.setOpenExternalLinks(True)
         self.browser.setHtml(_HELP_HTML)
         layout.addWidget(self.browser, 1)
+
+    def _add_copy_button(
+        self,
+        toolbar: QHBoxLayout,
+        label: str,
+        text: str,
+        confirmation: str,
+        *,
+        tooltip: str = "",
+    ) -> QPushButton:
+        btn = QPushButton(label, self)
+        if tooltip:
+            btn.setToolTip(tooltip)
+        btn.clicked.connect(lambda: self._copy_text(text, confirmation))
+        toolbar.addWidget(btn)
+        return btn
 
     def _copy_text(self, text: str, confirmation: str) -> None:
         clipboard = QApplication.clipboard()
