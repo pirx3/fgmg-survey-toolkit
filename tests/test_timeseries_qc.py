@@ -462,3 +462,43 @@ def test_read_multicol_timeseries_filters_with_tz_aware_bounds(
         pd.Timestamp("2026-09-05 10:00:01"),
     ]
     assert list(ds.data["Roll"]) == [0.2, 0.3]
+
+
+def test_read_multicol_timeseries_matches_numeric_header_name_before_index(
+    tmp_path: Path,
+) -> None:
+    """Numeric string column headers (e.g. '0', '2') match by exact name before 1-based index."""
+    zero_csv = tmp_path / "zero_header.csv"
+    zero_csv.write_text(
+        "0,Value\n2026-09-05 10:00:00,1.5\n2026-09-05 10:00:01,2.5\n",
+        encoding="utf-8",
+    )
+    ds_zero = read_multicol_timeseries(zero_csv, datetime_col="0")
+    assert ds_zero.datetime_label == "0"
+    assert list(ds_zero.data["Value"]) == [1.5, 2.5]
+
+    two_csv = tmp_path / "two_header.csv"
+    two_csv.write_text(
+        "2,Other\n2026-09-05 10:00:00,3.5\n2026-09-05 10:00:01,4.5\n",
+        encoding="utf-8",
+    )
+    ds_two = read_multicol_timeseries(two_csv, datetime_col="2")
+    assert ds_two.datetime_label == "2"
+    assert list(ds_two.data["Other"]) == [3.5, 4.5]
+
+
+def test_read_multicol_timeseries_falls_back_to_string_positional_index(
+    tmp_path: Path,
+) -> None:
+    """A numeric datetime_col string still acts as a 1-based index when no header matches."""
+    csv_path = tmp_path / "named_headers.csv"
+    csv_path.write_text(
+        "Timestamp,Roll\n2026-09-05 10:00:00,0.5\n2026-09-05 10:00:01,0.6\n",
+        encoding="utf-8",
+    )
+    ds = read_multicol_timeseries(csv_path, datetime_col="1")
+    assert ds.datetime_label == "Timestamp"
+    assert list(ds.data["Roll"]) == [0.5, 0.6]
+
+    with pytest.raises(ValueError, match="out of range"):
+        read_multicol_timeseries(csv_path, datetime_col="0")

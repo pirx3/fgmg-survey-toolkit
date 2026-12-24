@@ -433,7 +433,9 @@ def _resolve_datetime_series(
         dt_spec = col_names[datetime_col - 1]
     else:
         raw_dt = str(datetime_col).strip()
-        if raw_dt.isdigit():
+        if raw_dt in col_names:
+            dt_spec = raw_dt
+        elif raw_dt.isdigit():
             idx = int(raw_dt)
             if not (1 <= idx <= len(col_names)):
                 raise ValueError(
