@@ -53,6 +53,20 @@ def test_compare_sv_profiles_depth_interpolation_and_guards() -> None:
         compare_sv_profiles(df_shallow, df_deep)
 
 
+@pytest.mark.parametrize(
+    "invalid_step",
+    [float("nan"), float("inf"), float("-inf"), 0.0, -0.1],
+)
+def test_compare_sv_profiles_rejects_non_finite_or_non_positive_depth_step(
+    invalid_step: float,
+) -> None:
+    df_prim = pd.DataFrame({"Depth": [0.0, 10.0], "SV": [1500.0, 1505.0]})
+    df_sec = pd.DataFrame({"Depth": [0.0, 10.0], "SV": [1499.5, 1504.5]})
+
+    with pytest.raises(ValueError, match="depth_step must be a finite positive number"):
+        compare_sv_profiles(df_prim, df_sec, depth_step=invalid_step)
+
+
 @pytest.mark.skipif(not REAL_UNB_DIR.is_dir(), reason="Real UNB test data not present")
 def test_real_unb_pair_comparison_and_cli(tmp_path: Path) -> None:
     prim = REAL_UNB_DIR / "001_Aramis_12112022_0750_CTD-45051.unb"

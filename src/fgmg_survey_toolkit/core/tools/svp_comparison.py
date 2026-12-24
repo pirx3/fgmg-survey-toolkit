@@ -124,8 +124,8 @@ def compare_sv_profiles(
     depth_step: float = 0.01,
 ) -> tuple[pd.DataFrame, SvpComparisonStats]:
     """Interpolate two casts onto a common depth grid and compute Primary - Secondary residuals."""
-    if depth_step <= 0:
-        raise ValueError("depth_step must be positive.")
+    if not np.isfinite(depth_step) or depth_step <= 0:
+        raise ValueError("depth_step must be a finite positive number.")
 
     depth_p, sv_p = _prepare_sorted_depth_sv(df_primary)
     depth_s, sv_s = _prepare_sorted_depth_sv(df_secondary)
