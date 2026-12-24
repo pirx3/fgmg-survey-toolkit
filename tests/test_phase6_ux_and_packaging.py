@@ -247,6 +247,36 @@ def test_cli_builder_system_comparison_canonical_keys() -> None:
         assert flag not in legacy_tokens
 
 
+def test_cli_builder_omitted_default_true_bools_do_not_emit_negated_flags() -> None:
+    cmd = build_cli_command(
+        "dgnss_verification",
+        {
+            "observed_path": "obs.txt",
+            "reference_path": "ref.pos",
+            "leap_seconds": 19,
+        },
+    )
+    tokens = shlex.split(cmd)
+    assert "--leap-seconds" in tokens and "19" in tokens
+    assert "--no-csv" not in tokens
+    assert "--no-html" not in tokens
+    assert "--cdn-html" not in tokens
+
+    explicit_false_cmd = build_cli_command(
+        "dgnss_verification",
+        {
+            "observed_path": "obs.txt",
+            "reference_path": "ref.pos",
+            "leap_seconds": 19,
+            "save_csv": False,
+        },
+    )
+    explicit_tokens = shlex.split(explicit_false_cmd)
+    assert "--no-csv" in explicit_tokens
+    assert "--no-html" not in explicit_tokens
+    assert "--cdn-html" not in explicit_tokens
+
+
 def test_path_picker_accepts_path(tmp_path: Path) -> None:
     _qapp()
     sample_file = tmp_path / "cast.unb"

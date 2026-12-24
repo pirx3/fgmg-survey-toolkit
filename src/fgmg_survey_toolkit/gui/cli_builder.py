@@ -35,6 +35,8 @@ def _add_bool(
     *,
     default: bool,
 ) -> None:
+    if value is None:
+        return
     flag_val = bool(value)
     if flag_val != default:
         parts.append(true_flag if flag_val else false_flag)
