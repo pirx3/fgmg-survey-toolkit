@@ -275,12 +275,12 @@ def _build_system_comparison_args(
     for key, flag, default_val in (
         ("main_header_row", "--main-header-row", 1),
         ("main_value_row", "--main-value-row", 2),
-        ("main_dt_col", "--main-dt-col", 1),
-        ("main_val_col", "--main-val-col", 2),
-        ("ref_header_row", "--ref-header-row", 1),
-        ("ref_value_row", "--ref-value-row", 2),
-        ("ref_dt_col", "--ref-dt-col", 1),
-        ("ref_val_col", "--ref-val-col", 2),
+        ("main_datetime_col", "--main-dt-col", 1),
+        ("main_value_col", "--main-val-col", 2),
+        ("reference_header_row", "--ref-header-row", 1),
+        ("reference_value_row", "--ref-value-row", 2),
+        ("reference_datetime_col", "--ref-dt-col", 1),
+        ("reference_value_col", "--ref-val-col", 2),
     ):
         val = values.get(key)
         if val is not None and int(val) != default_val:

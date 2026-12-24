@@ -132,8 +132,8 @@ def test_cli_builder_all_six_tools_with_project(tmp_path: Path) -> None:
             "main_path": "/data/a.txt",
             "reference_path": "/data/b.txt",
             "main_adjustment": 1.25,
-            "main_val_col": 4,
-            "ref_header_row": 3,
+            "main_value_col": 4,
+            "reference_header_row": 3,
             "save_csv": True,
             "save_html": True,
             "offline_html": True,
@@ -193,6 +193,58 @@ def test_cli_builder_without_project_includes_metadata() -> None:
     assert "--location" in tokens and "Trapani" in tokens
     assert "--project" in tokens and "Seagrass" in tokens
     assert "--client" in tokens and "ISPRA" in tokens
+
+
+def test_cli_builder_system_comparison_canonical_keys() -> None:
+    cmd = build_cli_command(
+        "system_comparison",
+        {
+            "main_path": "/data/a.txt",
+            "reference_path": "/data/b.txt",
+            "main_datetime_col": 3,
+            "main_value_col": 4,
+            "reference_header_row": 5,
+            "reference_value_row": 6,
+            "reference_datetime_col": 7,
+            "reference_value_col": 8,
+            "save_csv": True,
+            "save_html": True,
+            "offline_html": True,
+        },
+    )
+    tokens = shlex.split(cmd)
+    expected_pairs = (
+        ("--main-dt-col", "3"),
+        ("--main-val-col", "4"),
+        ("--ref-header-row", "5"),
+        ("--ref-value-row", "6"),
+        ("--ref-dt-col", "7"),
+        ("--ref-val-col", "8"),
+    )
+    for flag, value in expected_pairs:
+        assert flag in tokens
+        assert tokens[tokens.index(flag) + 1] == value
+
+    # Legacy non-canonical keys must not be accepted as fallback aliases.
+    legacy_cmd = build_cli_command(
+        "system_comparison",
+        {
+            "main_path": "/data/a.txt",
+            "reference_path": "/data/b.txt",
+            "main_dt_col": 3,
+            "main_val_col": 4,
+            "ref_header_row": 5,
+            "ref_value_row": 6,
+            "ref_dt_col": 7,
+            "ref_val_col": 8,
+            "save_csv": True,
+            "save_html": True,
+            "offline_html": True,
+        },
+    )
+    legacy_tokens = shlex.split(legacy_cmd)
+    for flag, _ in expected_pairs:
+        assert flag not in legacy_tokens
 
 
 def test_path_picker_accepts_path(tmp_path: Path) -> None:
