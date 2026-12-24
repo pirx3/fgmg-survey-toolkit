@@ -668,7 +668,9 @@ def _write_svp_html_outputs(
     if config.individual_pdfs:
         for profile in result.profiles:
             check_cancelled(cancel_event)
-            output_stem = output_stems.get(profile.source_path, profile.source_path.stem)
+            output_stem = output_stems.get(
+                profile.source_path, profile.source_path.stem
+            )
             html_path = out_dir / f"{output_stem}.html"
             html_fig = make_svp_plotly_figure([profile], title=config.title)
             html_fig.write_html(str(html_path), include_plotlyjs=include_js)

@@ -668,7 +668,9 @@ def test_run_svp_report_disambiguates_same_stem_different_extensions(
         "119_MVP_s01.png",
     }
     assert len(res.pdf_files) == 4
-    assert {p.name for p in res.pdf_files if not p.name.endswith("_SVP_Report.pdf")} == {
+    assert {
+        p.name for p in res.pdf_files if not p.name.endswith("_SVP_Report.pdf")
+    } == {
         "001_Unique.pdf",
         "119_MVP_m1.pdf",
         "119_MVP_s01.pdf",
@@ -687,7 +689,9 @@ def test_run_svp_report_disambiguates_same_stem_different_extensions(
     html_text = res.map_html_file.read_text(encoding="utf-8")
     casts_match = re.search(r"const CASTS = (\[.*?\]);", html_text)
     assert casts_match is not None
-    casts_by_name = {c["filename"]: c["popup_html"] for c in json.loads(casts_match.group(1))}
+    casts_by_name = {
+        c["filename"]: c["popup_html"] for c in json.loads(casts_match.group(1))
+    }
 
     for ext in ("html", "pdf", "png"):
         assert f"119_MVP_s01.{ext}" in casts_by_name["119_MVP.s01"]
@@ -733,7 +737,9 @@ def test_run_svp_report_disambiguates_same_filename_across_subdirectories(
         "001_Cast_unb_2.png",
     }
     assert len(res.pdf_files) == 3
-    assert {p.name for p in res.pdf_files if not p.name.endswith("_SVP_Report.pdf")} == {
+    assert {
+        p.name for p in res.pdf_files if not p.name.endswith("_SVP_Report.pdf")
+    } == {
         "001_Cast_unb.pdf",
         "001_Cast_unb_2.pdf",
     }
@@ -750,7 +756,9 @@ def test_run_svp_report_disambiguates_same_filename_across_subdirectories(
     html_text = res.map_html_file.read_text(encoding="utf-8")
     casts_match = re.search(r"const CASTS = (\[.*?\]);", html_text)
     assert casts_match is not None
-    casts_by_lat = {round(c["lat"], 1): c["popup_html"] for c in json.loads(casts_match.group(1))}
+    casts_by_lat = {
+        round(c["lat"], 1): c["popup_html"] for c in json.loads(casts_match.group(1))
+    }
 
     for ext in ("html", "pdf", "png"):
         assert f"001_Cast_unb.{ext}" in casts_by_lat[54.5]

@@ -353,9 +353,7 @@ def test_make_dgnss_plotly_figure_escapes_html_in_system_names(tmp_path: Path) -
     escaped_ref = "Ref &lt;PPP&gt; &amp; RTK"
 
     annotation_texts = [str(ann.text) for ann in fig.layout.annotations]
-    assert any(
-        escaped_obs in text and escaped_ref in text for text in annotation_texts
-    )
+    assert any(escaped_obs in text and escaped_ref in text for text in annotation_texts)
     for text in annotation_texts:
         assert "<Primary>" not in text
         assert "<PPP>" not in text

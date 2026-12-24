@@ -333,5 +333,3 @@ def test_heading_plotly_escapes_system_names_in_subtitles_and_table(
     assert "Gyro &lt;Obs&gt; &amp; B" in joined_table
     assert "<Primary>" not in joined_table
     assert "<Obs>" not in joined_table
-
-
