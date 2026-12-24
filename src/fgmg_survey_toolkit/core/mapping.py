@@ -509,20 +509,21 @@ def validate_map_coordinate(lat: float | None, lon: float | None) -> tuple[bool,
 def _parse_sort_key(profile: SvpProfile, index: int) -> tuple[int, str, int, str]:
     """Sort key ordering casts chronologically when timestamps exist, else by profile number/name."""
     stats = profile.stats
+    svp_key = stats.svp_number if stats.svp_number is not None else index
     if stats.date:
         dt_text = f"{stats.date} {stats.time or '00:00'}"
-        for fmt in ("%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M"):
+        for fmt in (
+            "%d/%m/%Y %H:%M",
+            "%d/%m/%Y %H:%M:%S",
+            "%Y-%m-%d %H:%M",
+            "%Y-%m-%d %H:%M:%S",
+        ):
             try:
                 dt = datetime.strptime(dt_text, fmt)
-                return (0, dt.isoformat(), stats.svp_number or index, stats.filename)
+                return (0, dt.isoformat(), svp_key, stats.filename)
             except ValueError:
                 continue
-    return (
-        1,
-        "",
-        stats.svp_number if stats.svp_number is not None else index,
-        stats.filename,
-    )
+    return (1, "", svp_key, stats.filename)
 
 
 def _extract_sparkline_series(
@@ -911,10 +912,10 @@ def make_svp_map_html(
     pdf_map = individual_pdf_by_stem or {}
     png_map = individual_png_by_stem or {}
 
-    valid_entries: list[tuple[SvpProfile, float, float]] = []
+    valid_entries: list[tuple[int, SvpProfile, float, float]] = []
     skipped_count = 0
 
-    for profile in profiles:
+    for orig_idx, profile in enumerate(profiles):
         ok, reason = validate_map_coordinate(profile.stats.lat, profile.stats.lon)
         if not ok:
             skipped_count += 1
@@ -926,7 +927,7 @@ def make_svp_map_html(
             continue
         assert profile.stats.lat is not None and profile.stats.lon is not None
         valid_entries.append(
-            (profile, float(profile.stats.lat), float(profile.stats.lon))
+            (orig_idx, profile, float(profile.stats.lat), float(profile.stats.lon))
         )
 
     if not valid_entries:
@@ -937,10 +938,10 @@ def make_svp_map_html(
         )
         return None, 0, skipped_count
 
-    valid_entries.sort(key=lambda item: _parse_sort_key(item[0], 0))
+    valid_entries.sort(key=lambda item: _parse_sort_key(item[1], item[0]))
 
     markers_payload: list[dict[str, Any]] = []
-    for idx, (profile, lat, lon) in enumerate(valid_entries, start=1):
+    for idx, (_orig_idx, profile, lat, lon) in enumerate(valid_entries, start=1):
         stem = profile.source_path.stem
         stats = profile.stats
         marker_label = (
