@@ -423,8 +423,8 @@ def _add_heading_summary_table(
     ]
     cells = [
         [
-            f"True Heading ({config.gnss_system_name})",
-            f"Observed Heading ({config.hdg_system_name})",
+            f"True Heading ({escape_plotly_html(config.gnss_system_name)})",
+            f"Observed Heading ({escape_plotly_html(config.hdg_system_name)})",
             "C−O (Calculated − Observed)",
         ],
         [
@@ -483,7 +483,8 @@ def make_heading_plotly_figure(
         vertical_spacing=0.08,
         subplot_titles=(
             "Verification Summary",
-            f"True Heading ({config.gnss_system_name}) vs. Observed Heading ({config.hdg_system_name})",
+            f"True Heading ({escape_plotly_html(config.gnss_system_name)}) vs. "
+            f"Observed Heading ({escape_plotly_html(config.hdg_system_name)})",
             "C−O Difference (Calculated True − Observed)",
         ),
     )

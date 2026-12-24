@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QComboBox
@@ -22,6 +23,8 @@ from fgmg_survey_toolkit.core.tools.heading_verification import (
     calculate_grid_bearing,
     circular_diff_deg,
     circular_mean_and_2sigma,
+    compute_heading_stats,
+    make_heading_plotly_figure,
     run_heading_verification,
 )
 from fgmg_survey_toolkit.gui.app import MainWindow
@@ -286,4 +289,49 @@ def test_static_outlier_filter_runs_after_heading_merge(tmp_path: Path) -> None:
         res_masked.merged_df["Datetime"].max().strftime("%Y-%m-%d %H:%M:%S")
         == "2025-07-21 12:00:08"
     )
+
+
+def test_heading_plotly_escapes_system_names_in_subtitles_and_table(
+    tmp_path: Path,
+) -> None:
+    """B20: system names with <, >, & must be HTML-escaped in Plotly subplot titles and table."""
+    merged_df = pd.DataFrame(
+        {
+            "Datetime": pd.date_range("2025-07-21 12:00:00", periods=5, freq="1s"),
+            "AZIMUTH": [90.0, 90.1, 89.9, 90.0, 90.0],
+            "HEADING_Observed": [89.9, 90.0, 89.8, 89.9, 90.0],
+            "C-O": [0.1, 0.1, 0.1, 0.1, 0.0],
+            "MERIDIAN_CONVERGENCE_Position_Antenna": [-1.5] * 5,
+        }
+    )
+    stats = compute_heading_stats(
+        merged_df,
+        time_system_label="UTC",
+        heading_adjustment_deg=0.5,
+    )
+    config = HeadingVerificationConfig(
+        position_antenna_path=tmp_path / "pos.pos",
+        vector_antenna_path=tmp_path / "vec.pos",
+        observed_heading_path=tmp_path / "hdg.txt",
+        output_folder=tmp_path,
+        gnss_system_name="GNSS <Primary> & A",
+        hdg_system_name="Gyro <Obs> & B",
+    )
+
+    fig = make_heading_plotly_figure(merged_df, stats, config)
+
+    annotation_texts = [ann.text for ann in fig.layout.annotations]
+    joined_annotations = "\n".join(annotation_texts)
+    assert "GNSS &lt;Primary&gt; &amp; A" in joined_annotations
+    assert "Gyro &lt;Obs&gt; &amp; B" in joined_annotations
+    assert "<Primary>" not in joined_annotations
+    assert "<Obs>" not in joined_annotations
+
+    table_descriptions = list(fig.data[0].cells.values[0])
+    joined_table = "\n".join(str(cell) for cell in table_descriptions)
+    assert "GNSS &lt;Primary&gt; &amp; A" in joined_table
+    assert "Gyro &lt;Obs&gt; &amp; B" in joined_table
+    assert "<Primary>" not in joined_table
+    assert "<Obs>" not in joined_table
+
 
