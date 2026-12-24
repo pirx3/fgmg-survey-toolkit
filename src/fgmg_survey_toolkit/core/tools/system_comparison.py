@@ -515,7 +515,27 @@ def make_system_comparison_plotly_figure(
     fig.add_hline(y=0.0, line_dash="dot", line_color="grey", row=3, col=1)
 
     fig.update_yaxes(title_text=escape_plotly_html(stats.value_label), row=2, col=1)
+    if (
+        not config.yaxis_autoscale_abs
+        and config.yaxis_min_abs is not None
+        and config.yaxis_max_abs is not None
+        and config.yaxis_min_abs < config.yaxis_max_abs
+    ):
+        fig.update_yaxes(
+            range=[config.yaxis_min_abs, config.yaxis_max_abs],
+            row=2,
+            col=1,
+        )
     fig.update_yaxes(title_text="Delta", row=3, col=1)
+    if (
+        not config.yaxis_autoscale_delta
+        and config.yaxis_min_delta < config.yaxis_max_delta
+    ):
+        fig.update_yaxes(
+            range=[config.yaxis_min_delta, config.yaxis_max_delta],
+            row=3,
+            col=1,
+        )
     fig.update_xaxes(title_text=f"Time ({stats.time_system_label})", row=3, col=1)
     fig.update_layout(
         title={

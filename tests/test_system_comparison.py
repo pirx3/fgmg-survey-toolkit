@@ -224,3 +224,65 @@ def test_system_comparison_plotly_escapes_html_in_labels(tmp_path: Path) -> None
     yaxis_title = str(fig.layout.yaxis.title.text)
     assert yaxis_title == "Pitch &lt;deg&gt; &amp; 1"
     assert "<deg>" not in yaxis_title
+
+
+def test_system_comparison_plotly_applies_manual_yaxis_limits(tmp_path: Path) -> None:
+    """B25: manual Y-axis limits must apply to Plotly absolute and delta panels."""
+    merged_df = pd.DataFrame(
+        {
+            "Datetime": pd.date_range("2025-07-21 12:00:00", periods=5, freq="1s"),
+            "Value_Main": [10.0, 10.1, 10.2, 10.1, 10.0],
+            "Value_Reference": [9.9, 10.0, 10.1, 10.0, 9.9],
+            "Delta": [0.1, 0.1, 0.1, 0.1, 0.1],
+        }
+    )
+    stats = compute_system_comparison_stats(
+        merged_df,
+        time_system_label="UTC",
+        value_label="Pitch_deg",
+    )
+
+    manual_cfg = SystemComparisonConfig(
+        main_path=tmp_path / "main.csv",
+        reference_path=tmp_path / "ref.csv",
+        output_folder=tmp_path,
+        yaxis_autoscale_abs=False,
+        yaxis_min_abs=-5.0,
+        yaxis_max_abs=15.0,
+        yaxis_autoscale_delta=False,
+        yaxis_min_delta=-1.5,
+        yaxis_max_delta=1.5,
+    )
+    fig_manual = make_system_comparison_plotly_figure(merged_df, stats, manual_cfg)
+    assert list(fig_manual.layout.yaxis.range) == [-5.0, 15.0]
+    assert list(fig_manual.layout.yaxis2.range) == [-1.5, 1.5]
+
+    auto_cfg = SystemComparisonConfig(
+        main_path=tmp_path / "main.csv",
+        reference_path=tmp_path / "ref.csv",
+        output_folder=tmp_path,
+        yaxis_autoscale_abs=True,
+        yaxis_min_abs=-5.0,
+        yaxis_max_abs=15.0,
+        yaxis_autoscale_delta=True,
+        yaxis_min_delta=-1.5,
+        yaxis_max_delta=1.5,
+    )
+    fig_auto = make_system_comparison_plotly_figure(merged_df, stats, auto_cfg)
+    assert fig_auto.layout.yaxis.range is None
+    assert fig_auto.layout.yaxis2.range is None
+
+    invalid_cfg = SystemComparisonConfig(
+        main_path=tmp_path / "main.csv",
+        reference_path=tmp_path / "ref.csv",
+        output_folder=tmp_path,
+        yaxis_autoscale_abs=False,
+        yaxis_min_abs=15.0,
+        yaxis_max_abs=-5.0,
+        yaxis_autoscale_delta=False,
+        yaxis_min_delta=1.5,
+        yaxis_max_delta=1.5,
+    )
+    fig_invalid = make_system_comparison_plotly_figure(merged_df, stats, invalid_cfg)
+    assert fig_invalid.layout.yaxis.range is None
+    assert fig_invalid.layout.yaxis2.range is None
