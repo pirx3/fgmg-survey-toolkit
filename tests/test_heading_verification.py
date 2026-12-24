@@ -198,3 +198,92 @@ def test_gui_heading_baseline_dropdown_autofills_adjustment(
         -90.703
     )
     window.close()
+
+
+def _write_synthetic_posmv_gnss(
+    path: Path,
+    timestamps: list[str],
+    eastings: list[float],
+    northings: list[float],
+) -> None:
+    lines = ["UTCTime\tEasting\tNorthing\tLat\tLong"]
+    for ts, east, north in zip(timestamps, eastings, northings, strict=True):
+        lines.append(f"{ts}\t{east:.4f}\t{north:.4f}\t38.000000\t12.500000")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _write_synthetic_heading(
+    path: Path,
+    timestamps: list[str],
+    headings: list[float],
+) -> None:
+    lines = ["Datetime,Heading"]
+    for ts, hdg in zip(timestamps, headings, strict=True):
+        lines.append(f"{ts},{hdg:.4f}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_static_outlier_filter_runs_after_heading_merge(tmp_path: Path) -> None:
+    """B18: non-overlapping GNSS spikes must not skew 2σ thresholds or outliers_removed."""
+    all_ts = [f"2025-07-21 12:00:{sec:02d}" for sec in range(20)]
+    overlap_ts = all_ts[:10]
+
+    # Case 1: Clean overlapping epochs + gross spike strictly outside observed heading window
+    pos_clean = tmp_path / "pos_clean.txt"
+    vec_clean = tmp_path / "vec_clean.txt"
+    hdg_path = tmp_path / "obs_hdg.txt"
+
+    pos_e_clean = [500000.0 + 0.001 * i for i in range(19)] + [501000.0]
+    pos_n_clean = [4200000.0] * 20
+    vec_e_clean = [500000.0 + 0.001 * i for i in range(20)]
+    vec_n_clean = [4200010.0] * 20
+
+    _write_synthetic_posmv_gnss(pos_clean, all_ts, pos_e_clean, pos_n_clean)
+    _write_synthetic_posmv_gnss(vec_clean, all_ts, vec_e_clean, vec_n_clean)
+    _write_synthetic_heading(hdg_path, overlap_ts, [0.0] * len(overlap_ts))
+
+    res_clean = run_heading_verification(
+        HeadingVerificationConfig(
+            position_antenna_path=pos_clean,
+            vector_antenna_path=vec_clean,
+            observed_heading_path=hdg_path,
+            output_folder=tmp_path / "out_clean",
+            reference_time_system="UTC",
+            observed_hdg_time_system="UTC",
+            dynamic=False,
+            remove_outliers=True,
+            save_png=False,
+            save_csv=False,
+            save_html=False,
+        )
+    )
+    assert res_clean.stats.outliers_removed == 0
+    assert res_clean.stats.observations_count == 10
+
+    # Case 2: In-overlap 5 m spike masked if out-of-window 1000 m spike inflates 2σ
+    pos_masked = tmp_path / "pos_masked.txt"
+    pos_e_masked = [500000.0] * 9 + [500005.0] + [500000.0] * 9 + [501000.0]
+    _write_synthetic_posmv_gnss(pos_masked, all_ts, pos_e_masked, pos_n_clean)
+
+    res_masked = run_heading_verification(
+        HeadingVerificationConfig(
+            position_antenna_path=pos_masked,
+            vector_antenna_path=vec_clean,
+            observed_heading_path=hdg_path,
+            output_folder=tmp_path / "out_masked",
+            reference_time_system="UTC",
+            observed_hdg_time_system="UTC",
+            dynamic=False,
+            remove_outliers=True,
+            save_png=False,
+            save_csv=False,
+            save_html=False,
+        )
+    )
+    assert res_masked.stats.outliers_removed == 1
+    assert res_masked.stats.observations_count == 9
+    assert (
+        res_masked.merged_df["Datetime"].max().strftime("%Y-%m-%d %H:%M:%S")
+        == "2025-07-21 12:00:08"
+    )
+

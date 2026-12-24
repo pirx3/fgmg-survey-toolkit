@@ -643,31 +643,6 @@ def _compute_heading_comparison_df(
             "No GNSS observations remain within the specified time window."
         )
 
-    outliers_removed = 0
-    if config.remove_outliers:
-        if config.dynamic:
-            emit_log(
-                log,
-                "warning",
-                "Skipping absolute UTM position outlier removal in Dynamic Verification mode.",
-            )
-        else:
-            gnss_aligned, outliers_removed = remove_outliers_sigma(
-                gnss_aligned,
-                columns=[
-                    "UTM_EASTING_Position_Antenna",
-                    "UTM_NORTHING_Position_Antenna",
-                    "UTM_EASTING_Vector_Antenna",
-                    "UTM_NORTHING_Vector_Antenna",
-                ],
-                sigma=2.0,
-                log=log,
-            )
-            if gnss_aligned.empty:
-                raise ValueError(
-                    "All GNSS observations were removed by outlier filtering."
-                )
-
     merged = merge_aligned_timestamps(
         gnss_aligned,
         df_hdg_aligned,
@@ -679,6 +654,31 @@ def _compute_heading_comparison_df(
         ),
         log=log,
     )
+
+    outliers_removed = 0
+    if config.remove_outliers:
+        if config.dynamic:
+            emit_log(
+                log,
+                "warning",
+                "Skipping absolute UTM position outlier removal in Dynamic Verification mode.",
+            )
+        else:
+            merged, outliers_removed = remove_outliers_sigma(
+                merged,
+                columns=[
+                    "UTM_EASTING_Position_Antenna",
+                    "UTM_NORTHING_Position_Antenna",
+                    "UTM_EASTING_Vector_Antenna",
+                    "UTM_NORTHING_Vector_Antenna",
+                ],
+                sigma=2.0,
+                log=log,
+            )
+            if merged.empty:
+                raise ValueError(
+                    "All GNSS observations were removed by outlier filtering."
+                )
 
     grid_bearing = calculate_grid_bearing(
         merged["UTM_EASTING_Position_Antenna"].to_numpy(),
