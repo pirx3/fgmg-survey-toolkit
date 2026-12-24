@@ -582,7 +582,7 @@ def make_weather_plotly_figure(
     subtitle_parts = [f"Vessel: {config.vessel}", *_project_client_parts(config)]
     subtitle_parts.extend(
         [
-            _format_date_span(stats.date_min, stats.date_max, "%d %b %Y"),
+            _format_date_span(stats.date_min, stats.date_max, config.date_format),
             f"{stats.total_records} records ({stats.total_days:.1f} days)",
             f"Calm: {stats.calm_records}",
             f"VAR: {stats.var_records}",

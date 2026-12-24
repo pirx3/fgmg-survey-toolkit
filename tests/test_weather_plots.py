@@ -19,6 +19,7 @@ from fgmg_survey_toolkit.core.readers.weather import (
 )
 from fgmg_survey_toolkit.core.tools.weather_plots import (
     WeatherPlotsConfig,
+    WeatherSummaryStats,
     compute_wind_force_shares,
     make_weather_plotly_figure,
     run_weather_plots,
@@ -345,3 +346,36 @@ def test_run_weather_plots_excludes_calm_and_nan_speed_from_directional_stats(
     assert result.stats.total_records == 4
     assert result.stats.calm_records == 1
     assert result.stats.directional_wind_records == 2
+
+
+def test_make_weather_plotly_figure_respects_config_date_format(
+    tmp_path: Path,
+) -> None:
+    xlsx = _build_bol_xlsx(tmp_path / "bol_date_fmt.xlsx")
+    df = read_bol_weather_excel(xlsx)
+    wind_force_df = compute_wind_force_shares(df, recording_interval_hours=6.0)
+    stats = WeatherSummaryStats(
+        total_records=len(df),
+        directional_wind_records=6,
+        calm_records=2,
+        var_records=1,
+        total_days=len(df) / 4.0,
+        date_min=df["date"].min(),
+        date_max=df["date"].max(),
+        max_wind_bft=11.0,
+        max_wind_kn=58.0,
+        mean_temp_c=19.0,
+        mean_pressure_hpa=1011.0,
+    )
+    cfg = WeatherPlotsConfig(
+        excel_path=xlsx,
+        output_folder=tmp_path / "out_date_fmt",
+        vessel="Arctic",
+        date_format="%Y-%m-%d",
+    )
+
+    fig = make_weather_plotly_figure(df, wind_force_df, stats, cfg)
+    title_text = fig.layout.title.text
+    assert "2025-07-01" in title_text
+    assert "2025-07-03" in title_text
+    assert "01 Jul 2025" not in title_text
