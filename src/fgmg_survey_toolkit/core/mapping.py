@@ -942,6 +942,7 @@ def make_svp_map_html(
 
     markers_payload: list[dict[str, Any]] = []
     for idx, (_orig_idx, profile, lat, lon) in enumerate(valid_entries, start=1):
+        source_key = str(profile.source_path)
         stem = profile.source_path.stem
         stats = profile.stats
         marker_label = (
@@ -949,9 +950,9 @@ def make_svp_map_html(
         )
         popup_html = build_svp_marker_popup_html(
             profile,
-            individual_html=html_map.get(stem),
-            individual_pdf=pdf_map.get(stem),
-            individual_png=png_map.get(stem),
+            individual_html=html_map.get(source_key, html_map.get(stem)),
+            individual_pdf=pdf_map.get(source_key, pdf_map.get(stem)),
+            individual_png=png_map.get(source_key, png_map.get(stem)),
         )
         markers_payload.append(
             {

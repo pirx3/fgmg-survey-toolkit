@@ -567,9 +567,39 @@ def _plotly_subtitle(stats: SvpStats) -> str:
     return " | ".join(parts)
 
 
+def _build_output_stems(files: list[Path]) -> dict[Path, str]:
+    """Return unique output filename stems for discovered SVP files."""
+    stem_counts: dict[str, int] = {}
+    for path in files:
+        key = path.stem.lower()
+        stem_counts[key] = stem_counts.get(key, 0) + 1
+
+    stems: dict[Path, str] = {}
+    used: set[str] = set()
+    for path in files:
+        if stem_counts[path.stem.lower()] == 1:
+            stems[path] = path.stem
+            used.add(path.stem.lower())
+
+    for path in files:
+        if path in stems:
+            continue
+        ext = path.suffix.lstrip(".").lower()
+        base = f"{path.stem}_{ext}" if ext else path.stem
+        candidate = base
+        suffix_num = 2
+        while candidate.lower() in used:
+            candidate = f"{base}_{suffix_num}"
+            suffix_num += 1
+        stems[path] = candidate
+        used.add(candidate.lower())
+    return stems
+
+
 def _export_cast_figures(
     profile: SvpProfile,
     svp_path: Path,
+    output_stem: str,
     config: SvpReportConfig,
     *,
     out_dir: Path,
@@ -588,9 +618,10 @@ def _export_cast_figures(
         client_logo=config.client_logo,
         log=log,
     )
+    source_key = str(svp_path)
     try:
         if config.save_png:
-            png_path = out_dir / f"{svp_path.stem}.png"
+            png_path = out_dir / f"{output_stem}.png"
             fig.savefig(
                 png_path,
                 format="png",
@@ -598,17 +629,17 @@ def _export_cast_figures(
                 bbox_inches="tight",
             )
             result.png_files.append(png_path)
-            individual_png_by_stem[svp_path.stem] = png_path
+            individual_png_by_stem[source_key] = png_path
             emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
         combined_pdf.savefig(fig, dpi=DPI_DEFAULT)
 
         if config.individual_pdfs:
-            ind_pdf_path = out_dir / f"{svp_path.stem}.pdf"
+            ind_pdf_path = out_dir / f"{output_stem}.pdf"
             with PdfPages(ind_pdf_path, metadata=pdf_metadata) as single_pdf:
                 single_pdf.savefig(fig, dpi=DPI_DEFAULT)
             individual_pdf_files.append(ind_pdf_path)
-            individual_pdf_by_stem[svp_path.stem] = ind_pdf_path
+            individual_pdf_by_stem[source_key] = ind_pdf_path
             emit_log(log, "info", f"Saved individual PDF: {ind_pdf_path.name}")
     finally:
         plt.close(fig)
@@ -620,6 +651,7 @@ def _write_svp_html_outputs(
     out_dir: Path,
     timestamp: str,
     result: SvpReportResult,
+    output_stems: dict[Path, str],
     individual_html_by_stem: dict[str, Path],
     log: LogCallback | None = None,
     cancel_event: threading.Event | None = None,
@@ -634,11 +666,12 @@ def _write_svp_html_outputs(
     if config.individual_pdfs:
         for profile in result.profiles:
             check_cancelled(cancel_event)
-            html_path = out_dir / f"{profile.source_path.stem}.html"
+            output_stem = output_stems.get(profile.source_path, profile.source_path.stem)
+            html_path = out_dir / f"{output_stem}.html"
             html_fig = make_svp_plotly_figure([profile], title=config.title)
             html_fig.write_html(str(html_path), include_plotlyjs=include_js)
             result.html_files.append(html_path)
-            individual_html_by_stem[profile.source_path.stem] = html_path
+            individual_html_by_stem[str(profile.source_path)] = html_path
         emit_log(
             log,
             "info",
@@ -678,6 +711,7 @@ def run_svp_report(
     individual_pdf_by_stem: dict[str, Path] = {}
     individual_png_by_stem: dict[str, Path] = {}
     individual_html_by_stem: dict[str, Path] = {}
+    output_stems = _build_output_stems(files)
 
     emit_log(log, "info", f"Found {len(files)} SVP file(s) in {config.input_path}")
 
@@ -718,6 +752,7 @@ def run_svp_report(
             _export_cast_figures(
                 profile,
                 svp_path,
+                output_stems[svp_path],
                 config,
                 out_dir=out_dir,
                 combined_pdf=combined_pdf,
@@ -764,6 +799,7 @@ def run_svp_report(
             out_dir=out_dir,
             timestamp=timestamp,
             result=result,
+            output_stems=output_stems,
             individual_html_by_stem=individual_html_by_stem,
             log=log,
             cancel_event=cancel_event,

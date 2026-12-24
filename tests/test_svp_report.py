@@ -633,3 +633,126 @@ def test_run_svp_report_progress_monotonic_when_failed_precedes_valid(
     assert res.processed_count == 1
     assert ticks == sorted(ticks)
     assert ticks[-3:] == [85, 90, 100]
+
+
+def test_run_svp_report_disambiguates_same_stem_different_extensions(
+    tmp_path: Path,
+) -> None:
+    """Colliding stems across different extensions get _<ext> suffixes; unique stems stay unchanged."""
+    import re
+
+    in_dir = tmp_path / "colliding_ext"
+    in_dir.mkdir()
+    (in_dir / "119_MVP.s01").write_text(SAMPLE_S01, encoding="utf-8")
+    (in_dir / "119_MVP.m1").write_text(SAMPLE_M1, encoding="utf-8")
+    (in_dir / "001_Unique.unb").write_text(SAMPLE_UNB, encoding="utf-8")
+
+    res = run_svp_report(
+        SvpReportConfig(
+            input_path=in_dir,
+            output_folder=tmp_path / "out_colliding_ext",
+            individual_pdfs=True,
+            save_png=True,
+            save_csv=False,
+            save_html=True,
+            save_map=True,
+            offline_html=False,
+        )
+    )
+    assert res.processed_count == 3
+    assert len(res.png_files) == 3
+    assert {p.name for p in res.png_files} == {
+        "001_Unique.png",
+        "119_MVP_m1.png",
+        "119_MVP_s01.png",
+    }
+    assert len(res.pdf_files) == 4
+    assert {p.name for p in res.pdf_files if not p.name.endswith("_SVP_Report.pdf")} == {
+        "001_Unique.pdf",
+        "119_MVP_m1.pdf",
+        "119_MVP_s01.pdf",
+    }
+    assert len(res.html_files) == 4
+    assert {
+        p.name for p in res.html_files if not p.name.endswith("_SVP_Report.html")
+    } == {
+        "001_Unique.html",
+        "119_MVP_m1.html",
+        "119_MVP_s01.html",
+    }
+    assert all(p.exists() for p in (*res.png_files, *res.pdf_files, *res.html_files))
+
+    assert res.map_html_file is not None and res.map_html_file.exists()
+    html_text = res.map_html_file.read_text(encoding="utf-8")
+    casts_match = re.search(r"const CASTS = (\[.*?\]);", html_text)
+    assert casts_match is not None
+    casts_by_name = {c["filename"]: c["popup_html"] for c in json.loads(casts_match.group(1))}
+
+    for ext in ("html", "pdf", "png"):
+        assert f"119_MVP_s01.{ext}" in casts_by_name["119_MVP.s01"]
+        assert f"119_MVP_m1.{ext}" not in casts_by_name["119_MVP.s01"]
+        assert f"119_MVP_m1.{ext}" in casts_by_name["119_MVP.m1"]
+        assert f"119_MVP_s01.{ext}" not in casts_by_name["119_MVP.m1"]
+        assert f"001_Unique.{ext}" in casts_by_name["001_Unique.unb"]
+
+
+def test_run_svp_report_disambiguates_same_filename_across_subdirectories(
+    tmp_path: Path,
+) -> None:
+    """Identical filenames discovered in different subdirectories get numeric fallback suffixes and distinct map links."""
+    import re
+
+    in_dir = tmp_path / "colliding_subdirs"
+    sub_a = in_dir / "sub_a"
+    sub_b = in_dir / "sub_b"
+    sub_a.mkdir(parents=True)
+    sub_b.mkdir(parents=True)
+    (sub_a / "001_Cast.unb").write_text(SAMPLE_UNB, encoding="utf-8")
+    (sub_b / "001_Cast.unb").write_text(
+        SAMPLE_UNB.replace("54.500000 8.250000", "55.500000 9.250000"),
+        encoding="utf-8",
+    )
+
+    res = run_svp_report(
+        SvpReportConfig(
+            input_path=in_dir,
+            output_folder=tmp_path / "out_colliding_subdirs",
+            individual_pdfs=True,
+            save_png=True,
+            save_csv=False,
+            save_html=True,
+            save_map=True,
+            offline_html=False,
+        )
+    )
+    assert res.processed_count == 2
+    assert len(res.png_files) == 2
+    assert {p.name for p in res.png_files} == {
+        "001_Cast_unb.png",
+        "001_Cast_unb_2.png",
+    }
+    assert len(res.pdf_files) == 3
+    assert {p.name for p in res.pdf_files if not p.name.endswith("_SVP_Report.pdf")} == {
+        "001_Cast_unb.pdf",
+        "001_Cast_unb_2.pdf",
+    }
+    assert len(res.html_files) == 3
+    assert {
+        p.name for p in res.html_files if not p.name.endswith("_SVP_Report.html")
+    } == {
+        "001_Cast_unb.html",
+        "001_Cast_unb_2.html",
+    }
+    assert all(p.exists() for p in (*res.png_files, *res.pdf_files, *res.html_files))
+
+    assert res.map_html_file is not None and res.map_html_file.exists()
+    html_text = res.map_html_file.read_text(encoding="utf-8")
+    casts_match = re.search(r"const CASTS = (\[.*?\]);", html_text)
+    assert casts_match is not None
+    casts_by_lat = {round(c["lat"], 1): c["popup_html"] for c in json.loads(casts_match.group(1))}
+
+    for ext in ("html", "pdf", "png"):
+        assert f"001_Cast_unb.{ext}" in casts_by_lat[54.5]
+        assert f"001_Cast_unb_2.{ext}" not in casts_by_lat[54.5]
+        assert f"001_Cast_unb_2.{ext}" in casts_by_lat[55.5]
+        assert f"001_Cast_unb.{ext}" not in casts_by_lat[55.5]
