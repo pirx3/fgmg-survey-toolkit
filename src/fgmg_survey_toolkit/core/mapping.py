@@ -1376,7 +1376,7 @@ def _build_primary_track_markers(
         )
 
     # Up to 10 evenly spaced intermediate timestamp markers along the primary track
-    if len(valid_df) >= 6:
+    if "Datetime" in valid_df.columns and len(valid_df) >= 6:
         n_marks = min(10, max(2, len(valid_df) // 60))
         wp_indices = np.linspace(1, len(valid_df) - 2, n_marks, dtype=int)
         seen_wp: set[int] = set()
@@ -1386,6 +1386,8 @@ def _build_primary_track_markers(
                 continue
             seen_wp.add(idx_int)
             row = valid_df.iloc[idx_int]
+            if pd.isna(row["Datetime"]):
+                continue
             ts_full = pd.Timestamp(row["Datetime"]).strftime("%Y-%m-%d %H:%M:%S UTC")
             ts_short = pd.Timestamp(row["Datetime"]).strftime("%H:%M:%S UTC")
             waypoints_payload.append(
@@ -1452,14 +1454,23 @@ def _build_kmall_tracks_payload(
         color = _TRACK_COLORS[track_idx % len(_TRACK_COLORS)]
         is_primary_track = len(tracks_payload) == 0
 
-        start_dt = valid_df["Datetime"].iloc[0]
-        end_dt = valid_df["Datetime"].iloc[-1]
-        start_str = pd.Timestamp(start_dt).strftime("%Y-%m-%d %H:%M:%S UTC")
-        end_str = pd.Timestamp(end_dt).strftime("%Y-%m-%d %H:%M:%S UTC")
-        duration_sec = max(
-            0.0,
-            (pd.Timestamp(end_dt) - pd.Timestamp(start_dt)).total_seconds(),
+        has_dt = "Datetime" in valid_df.columns and bool(
+            valid_df["Datetime"].notna().any()
         )
+        if has_dt:
+            dt_valid = valid_df["Datetime"].dropna()
+            start_dt = dt_valid.iloc[0]
+            end_dt = dt_valid.iloc[-1]
+            start_str = pd.Timestamp(start_dt).strftime("%Y-%m-%d %H:%M:%S UTC")
+            end_str = pd.Timestamp(end_dt).strftime("%Y-%m-%d %H:%M:%S UTC")
+            duration_sec: float | None = max(
+                0.0,
+                (pd.Timestamp(end_dt) - pd.Timestamp(start_dt)).total_seconds(),
+            )
+        else:
+            start_str = "N/A"
+            end_str = "N/A"
+            duration_sec = None
         dist_nm = dist_km / _KM_PER_NM
 
         sog_str: str | None = None
@@ -1474,13 +1485,22 @@ def _build_kmall_tracks_payload(
         popup_rows: list[tuple[str, str]] = [
             ("Sensor", f"{series.label} (ID {series.sensor_id})"),
             ("Role", role_label),
-            ("Start", start_str),
-            ("End", end_str),
-            ("Duration", format_duration_seconds(duration_sec)),
-            ("Track Length", f"{dist_km:.2f} km ({dist_nm:.2f} NM)"),
-            ("Segments", str(len(segments))),
-            ("Epochs", f"{len(valid_df):,} ({plotted_pts:,} plotted)"),
         ]
+        if duration_sec is not None:
+            popup_rows.extend(
+                [
+                    ("Start", start_str),
+                    ("End", end_str),
+                    ("Duration", format_duration_seconds(duration_sec)),
+                ]
+            )
+        popup_rows.extend(
+            [
+                ("Track Length", f"{dist_km:.2f} km ({dist_nm:.2f} NM)"),
+                ("Segments", str(len(segments))),
+                ("Epochs", f"{len(valid_df):,} ({plotted_pts:,} plotted)"),
+            ]
+        )
         if sog_str:
             popup_rows.append(("Speed (SOG)", sog_str))
 
