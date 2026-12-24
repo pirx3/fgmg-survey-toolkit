@@ -627,3 +627,46 @@ def test_timeseries_qc_stacked_handles_many_columns_without_spacing_error(
     fig = make_timeseries_qc_plotly_figure(ds, stats_list, cfg)
     assert isinstance(fig, go.Figure)
     assert len([t for t in fig.data if t.type == "scattergl"]) == n_cols
+
+
+def test_timeseries_qc_stacked_escapes_html_in_subplot_titles(
+    tmp_path: Path,
+) -> None:
+    """Stacked subplot titles must escape HTML metacharacters in column names (with and without histograms)."""
+    col = "O2 <pct> & raw"
+    times = pd.date_range("2026-09-05 10:00:00", periods=5, freq="1s")
+    df = pd.DataFrame({"Datetime": times, col: [98.1, 98.3, 98.2, 98.4, 98.5]})
+    freq = FrequencyInfo(
+        frequency_hz=1.0,
+        sample_count=len(times),
+        median_dt_s=1.0,
+        large_gap_count=0,
+        max_gap_s=0.0,
+    )
+    ds = MultiColTimeSeries(
+        source_path=tmp_path / "html_col.csv",
+        datetime_label="Datetime",
+        data_columns=[col],
+        data=df,
+        frequency=freq,
+        total_rows_raw=len(times),
+        dropped_invalid_dt_rows=0,
+    )
+    stats_list = [compute_column_qc_stats(df, col, freq)]
+
+    for include_histogram in (False, True):
+        cfg = TimeSeriesQcConfig(
+            input_path=ds.source_path,
+            output_folder=tmp_path / f"out_hist_{include_histogram}",
+            data_columns=(col,),
+            layout_mode="Stacked",
+            include_histogram=include_histogram,
+            save_csv=False,
+            offline_html=False,
+        )
+        fig = make_timeseries_qc_plotly_figure(ds, stats_list, cfg)
+        ann_texts = [a.text or "" for a in fig.layout.annotations]
+        assert "O2 &lt;pct&gt; &amp; raw" in ann_texts
+        if include_histogram:
+            assert "O2 &lt;pct&gt; &amp; raw Distribution" in ann_texts
+        assert all("<pct>" not in txt for txt in ann_texts)

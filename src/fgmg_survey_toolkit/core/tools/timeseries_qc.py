@@ -727,7 +727,8 @@ def _build_stacked_qc_figure(
         ] + [[{"type": "xy"}, {"type": "xy"}] for _ in stats_list]
         subplot_titles: list[str] = ["Basic Data Statistics"]
         for st in stats_list:
-            subplot_titles.extend([st.column, f"{st.column} Distribution"])
+            safe_col = escape_plotly_html(st.column)
+            subplot_titles.extend([safe_col, f"{safe_col} Distribution"])
         fig = make_subplots(
             rows=total_rows,
             cols=2,
@@ -740,7 +741,9 @@ def _build_stacked_qc_figure(
         )
     else:
         specs_stack = [[{"type": "table"}]] + [[{"type": "xy"}] for _ in stats_list]
-        subplot_titles = ["Basic Data Statistics"] + [st.column for st in stats_list]
+        subplot_titles = ["Basic Data Statistics"] + [
+            escape_plotly_html(st.column) for st in stats_list
+        ]
         fig = make_subplots(
             rows=total_rows,
             cols=1,
