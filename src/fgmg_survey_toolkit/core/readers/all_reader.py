@@ -606,15 +606,17 @@ def _interp_with_gap_guard(
         return out, ok
 
     right = np.searchsorted(src_t, target_t, side="left")
+    safe_right = np.minimum(right, src_t.size - 1)
+    exact_hit = (right < src_t.size) & (src_t[safe_right] == target_t)
     in_bounds = (target_t >= src_t[0] - max_gap_sec) & (
         target_t <= src_t[-1] + max_gap_sec
     )
     right_c = np.clip(right, 1, src_t.size - 1)
     left_c = right_c - 1
     dt_span = src_t[right_c] - src_t[left_c]
-    # Allow edge extrapolation only within max_gap_sec
+    # Allow edge extrapolation only within max_gap_sec, and always keep exact hits
     inside_span = (target_t >= src_t[0]) & (target_t <= src_t[-1])
-    valid = in_bounds & (~inside_span | (dt_span <= max_gap_sec))
+    valid = in_bounds & (~inside_span | exact_hit | (dt_span <= max_gap_sec))
 
     if circular_deg:
         rad = np.unwrap(np.deg2rad(src_v))

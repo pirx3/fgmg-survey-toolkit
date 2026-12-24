@@ -14,7 +14,10 @@ from typer.testing import CliRunner
 
 from fgmg_survey_toolkit.cli import app as cli_app
 from fgmg_survey_toolkit.core.models import SvpReportConfig
-from fgmg_survey_toolkit.core.readers.all_reader import read_all_bundle
+from fgmg_survey_toolkit.core.readers.all_reader import (
+    _interp_with_gap_guard,
+    read_all_bundle,
+)
 from fgmg_survey_toolkit.core.readers.kmall import build_combined_coverage_series
 from fgmg_survey_toolkit.core.readers.mbes import discover_mbes_files, read_mbes_bundle
 from fgmg_survey_toolkit.core.tools.dgnss_verification import (
@@ -1033,3 +1036,25 @@ def test_all_partial_invalid_attitude_heading_preserves_nan_without_north_spikes
     assert np.allclose(hz_df["Roll"].to_numpy(dtype=float), 1.0)
     assert np.allclose(hz_df["Pitch"].to_numpy(dtype=float), -0.5)
     assert np.allclose(hz_df["Heave"].to_numpy(dtype=float), 0.2)
+
+
+def test_all_interp_with_gap_guard_preserves_exact_hit_after_gap() -> None:
+    """Exact-hit target timestamps adjacent to a gap must remain valid, not NaN."""
+    src_t = np.array([100.0, 101.0, 110.0, 111.0], dtype=np.float64)
+    src_v = np.array([10.0, 11.0, 20.0, 21.0], dtype=np.float64)
+    target_t = np.array([100.0, 105.0, 110.0, 111.0], dtype=np.float64)
+
+    vals, ok = _interp_with_gap_guard(target_t, src_t, src_v, max_gap_sec=2.0)
+    assert list(ok) == [True, False, True, True]
+    assert np.isnan(vals[1])
+    assert np.allclose(vals[[0, 2, 3]], [10.0, 20.0, 21.0])
+
+    lead_t = np.array([100.0, 110.0, 111.0], dtype=np.float64)
+    lead_v = np.array([180.0, 190.0, 191.0], dtype=np.float64)
+    lead_target = np.array([100.0, 105.0, 110.0], dtype=np.float64)
+    vals2, ok2 = _interp_with_gap_guard(
+        lead_target, lead_t, lead_v, max_gap_sec=2.0, circular_deg=True
+    )
+    assert list(ok2) == [True, False, True]
+    assert np.isnan(vals2[1])
+    assert np.allclose(vals2[[0, 2]], [180.0, 190.0])
