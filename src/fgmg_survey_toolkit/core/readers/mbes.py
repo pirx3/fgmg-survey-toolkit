@@ -205,6 +205,13 @@ def read_mbes_bundle(
             f"No Kongsberg .kmall or .all files found in: {input_path}"
         )
 
+    unsupported = [f for f in files if not is_mbes_file(f)]
+    if unsupported:
+        names = ", ".join(f.name for f in unsupported)
+        raise ValueError(
+            f"Unsupported Kongsberg MBES file(s) (expected .kmall or .all): {names}"
+        )
+
     kmall_files = [f for f in files if f.suffix.lower() == ".kmall"]
     all_files = [f for f in files if f.suffix.lower() == ".all"]
 

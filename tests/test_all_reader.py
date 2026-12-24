@@ -1058,3 +1058,22 @@ def test_all_interp_with_gap_guard_preserves_exact_hit_after_gap() -> None:
     assert list(ok2) == [True, False, True]
     assert np.isnan(vals2[1])
     assert np.allclose(vals2[[0, 2]], [180.0, 190.0])
+
+
+def test_read_mbes_bundle_rejects_unsupported_file_list(tmp_path: Path) -> None:
+    """Passing a list of non-MBES files must raise ValueError instead of falling through."""
+    notes = tmp_path / "notes.txt"
+    notes.write_text("not an mbes file", encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsupported"):
+        read_mbes_bundle([notes])
+
+
+def test_read_mbes_bundle_rejects_mixed_list_with_unsupported_file(
+    tmp_path: Path,
+) -> None:
+    """Explicit lists mixing supported MBES files with unsupported files must raise ValueError."""
+    valid_all = _write_synthetic_dual_head_all(tmp_path / "line1.all")
+    notes = tmp_path / "notes.txt"
+    notes.write_text("not an mbes file", encoding="utf-8")
+    with pytest.raises(ValueError, match="notes.txt"):
+        read_mbes_bundle([valid_all, notes])
