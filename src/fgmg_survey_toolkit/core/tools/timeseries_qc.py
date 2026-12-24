@@ -262,6 +262,7 @@ def _prepare_plot_arrays(
     if n == 0:
         return times, values
 
+    idxs: list[int] | None = None
     if n > max_points:
         idxs = decimate_indices(n, max_points)
         t_work = times.iloc[idxs].reset_index(drop=True)
@@ -273,10 +274,22 @@ def _prepare_plot_arrays(
     if not break_gaps or median_dt_s <= 0 or len(t_work) < 2:
         return t_work, v_work
 
-    dt_sec = t_work.diff().dt.total_seconds().iloc[1:].to_numpy(dtype=float)
-    gap_positions = np.where(dt_sec > gap_multiplier * median_dt_s)[0] + 1
-    if len(gap_positions) == 0:
+    # Detect true gaps on full-resolution timestamps before decimation so large
+    # decimation strides do not look like gaps and narrow true gaps are preserved.
+    dt_full_sec = times.diff().dt.total_seconds().iloc[1:].to_numpy(dtype=float)
+    real_gap_positions = np.where(dt_full_sec > gap_multiplier * median_dt_s)[0] + 1
+    if len(real_gap_positions) == 0:
         return t_work, v_work
+
+    if idxs is not None:
+        gap_counts = np.searchsorted(
+            real_gap_positions, np.asarray(idxs, dtype=np.intp), side="right"
+        )
+        gap_positions = np.where(np.diff(gap_counts) > 0)[0] + 1
+        if len(gap_positions) == 0:
+            return t_work, v_work
+    else:
+        gap_positions = real_gap_positions
 
     # Insert one NaN midpoint at each detected gap so lines break cleanly
     t_list = t_work.tolist()

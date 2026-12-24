@@ -15,11 +15,14 @@ from typer.testing import CliRunner
 
 from fgmg_survey_toolkit.cli import app as cli_app
 from fgmg_survey_toolkit.core.readers.timeseries import (
+    MultiColTimeSeries,
     inspect_tabular_ascii,
     read_multicol_timeseries,
 )
+from fgmg_survey_toolkit.core.timeseries import FrequencyInfo
 from fgmg_survey_toolkit.core.tools.timeseries_qc import (
     TimeSeriesQcConfig,
+    compute_column_qc_stats,
     make_timeseries_qc_plotly_figure,
     run_timeseries_qc,
 )
@@ -502,3 +505,77 @@ def test_read_multicol_timeseries_falls_back_to_string_positional_index(
 
     with pytest.raises(ValueError, match="out of range"):
         read_multicol_timeseries(csv_path, datetime_col="0")
+
+
+def test_timeseries_qc_decimated_series_preserves_segments_and_breaks_true_gaps(
+    tmp_path: Path,
+) -> None:
+    """Decimated continuous series must not break every segment; true gaps still insert NaN breaks."""
+    n = 1_300_000  # stride = ceil(1_300_000 / 250_000) = 6 > default gap_multiplier (5.0)
+    t0 = np.datetime64("2026-09-05T00:00:00", "s")
+    offsets = np.arange(n, dtype="timedelta64[s]")
+    vals = np.linspace(0.0, 10.0, n, dtype=float)
+
+    cfg = TimeSeriesQcConfig(
+        input_path=tmp_path / "decimated.csv",
+        output_folder=tmp_path / "out",
+        data_columns=("Sensor",),
+        layout_mode="Stacked",
+        break_gaps=True,
+        rolling_window=0,
+        include_histogram=False,
+        highlight_exceedances=False,
+        save_csv=False,
+        offline_html=False,
+    )
+
+    df_cont = pd.DataFrame({"Datetime": pd.Series(t0 + offsets), "Sensor": vals})
+    freq_cont = FrequencyInfo(
+        frequency_hz=1.0,
+        sample_count=n,
+        median_dt_s=1.0,
+        large_gap_count=0,
+        max_gap_s=0.0,
+    )
+    ds_cont = MultiColTimeSeries(
+        source_path=cfg.input_path,
+        datetime_label="Datetime",
+        data_columns=["Sensor"],
+        data=df_cont,
+        frequency=freq_cont,
+        total_rows_raw=n,
+        dropped_invalid_dt_rows=0,
+    )
+    stats_cont = [compute_column_qc_stats(df_cont, "Sensor", freq_cont)]
+    fig_cont = make_timeseries_qc_plotly_figure(ds_cont, stats_cont, cfg)
+    trace_cont = next(t for t in fig_cont.data if t.type == "scattergl")
+    y_cont = np.asarray(trace_cont.y, dtype=float)
+    assert len(y_cont) > 0
+    assert int(np.isnan(y_cont).sum()) == 0
+
+    # Insert one narrow true gap (+10s) and one large true gap (+60s) into the decimated series
+    offsets_gap = offsets.copy()
+    offsets_gap[300_000:] += np.timedelta64(10, "s")
+    offsets_gap[650_000:] += np.timedelta64(60, "s")
+    df_gap = pd.DataFrame({"Datetime": pd.Series(t0 + offsets_gap), "Sensor": vals})
+    freq_gap = FrequencyInfo(
+        frequency_hz=1.0,
+        sample_count=n,
+        median_dt_s=1.0,
+        large_gap_count=2,
+        max_gap_s=61.0,
+    )
+    ds_gap = MultiColTimeSeries(
+        source_path=cfg.input_path,
+        datetime_label="Datetime",
+        data_columns=["Sensor"],
+        data=df_gap,
+        frequency=freq_gap,
+        total_rows_raw=n,
+        dropped_invalid_dt_rows=0,
+    )
+    stats_gap = [compute_column_qc_stats(df_gap, "Sensor", freq_gap)]
+    fig_gap = make_timeseries_qc_plotly_figure(ds_gap, stats_gap, cfg)
+    trace_gap = next(t for t in fig_gap.data if t.type == "scattergl")
+    y_gap = np.asarray(trace_gap.y, dtype=float)
+    assert int(np.isnan(y_gap).sum()) == 2
