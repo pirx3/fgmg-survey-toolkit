@@ -976,3 +976,60 @@ def test_mbes_extractor_cli_direct_tools_and_mixed_folder(tmp_path: Path) -> Non
     )
     assert ext_mixed.files_scanned == 2
     assert ext_mixed.map_html_file is not None and ext_mixed.map_html_file.is_file()
+
+
+def test_all_partial_invalid_attitude_heading_preserves_nan_without_north_spikes(
+    tmp_path: Path,
+) -> None:
+    """Partial invalid Attitude heading sentinels must remain NaN, never 0.0° spikes."""
+    chunks: list[bytes] = [_pack_install_i("STC=0")]
+    for sec in range(10):
+        # Epochs 3..6 have invalid Kongsberg heading sentinel 0xFFFF (>= 36000)
+        hdg_raw = 0xFFFF if 3 <= sec <= 6 else 18_000  # 180.00° South
+        body = (
+            struct.pack(
+                "<HHHhhhH",
+                1,  # n_entries
+                0,  # dt_ms
+                0,  # status
+                100,  # roll = +1.00°
+                -50,  # pitch = -0.50°
+                20,  # heave = +0.20 m
+                hdg_raw,
+            )
+            + bytes([0x01])  # sensor 1, all channels active
+        )
+        chunks.append(_pack_all_dgm(0x41, body, time_ms=3_600_000 + sec * 1000))
+
+    all_file = tmp_path / "partial_invalid_hdg.all"
+    all_file.write_bytes(b"".join(chunks))
+
+    raw_bundle = read_all_bundle(
+        all_file,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=True,
+        extract_runtime=False,
+        resample_1hz=False,
+    )
+    raw_df = raw_bundle.heading_series[0].data
+    assert len(raw_df) == 10
+    assert np.all(np.isnan(raw_df["Heading"].iloc[3:7].to_numpy(dtype=float)))
+    assert np.allclose(raw_df["Heading"].iloc[[0, 1, 2, 7, 8, 9]], 180.0)
+    assert np.all(np.isfinite(raw_df["Roll"].to_numpy(dtype=float)))
+
+    hz_bundle = read_all_bundle(
+        all_file,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=True,
+        extract_runtime=False,
+        resample_1hz=True,
+    )
+    hz_df = hz_bundle.heading_series[0].data
+    assert len(hz_df) == 10
+    assert np.all(np.isnan(hz_df["Heading"].iloc[3:7].to_numpy(dtype=float)))
+    assert np.allclose(hz_df["Heading"].iloc[[0, 1, 2, 7, 8, 9]], 180.0)
+    assert np.allclose(hz_df["Roll"].to_numpy(dtype=float), 1.0)
+    assert np.allclose(hz_df["Pitch"].to_numpy(dtype=float), -0.5)
+    assert np.allclose(hz_df["Heave"].to_numpy(dtype=float), 0.2)

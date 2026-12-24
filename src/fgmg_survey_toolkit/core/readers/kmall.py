@@ -1167,9 +1167,34 @@ def resample_heading_1hz(df: pd.DataFrame, *, max_gap_sec: float = 2.0) -> pd.Da
         return df.iloc[0:0].copy()
 
     t_u = t_sec[idx_u]
-    hdg_rad = np.unwrap(np.deg2rad(df["Heading"].to_numpy(dtype=np.float64)[idx_u]))
-    hdg_interp = np.rad2deg(np.interp(grid, t_u, hdg_rad)) % 360.0
-    hdg_interp = np.where(hdg_interp >= 360.0 - 1e-12, 0.0, hdg_interp)
+    hdg_vals = df["Heading"].to_numpy(dtype=np.float64)[idx_u]
+    finite_hdg = np.isfinite(hdg_vals)
+    if np.all(finite_hdg):
+        hdg_rad = np.unwrap(np.deg2rad(hdg_vals))
+        hdg_interp = np.rad2deg(np.interp(grid, t_u, hdg_rad)) % 360.0
+        hdg_interp = np.where(hdg_interp >= 360.0 - 1e-12, 0.0, hdg_interp)
+    elif not np.any(finite_hdg):
+        hdg_interp = np.full(grid.shape, np.nan, dtype=np.float64)
+    else:
+        t_h = t_u[finite_hdg]
+        h_valid = hdg_vals[finite_hdg]
+        if t_h.size == 1:
+            exact = np.abs(grid - t_h[0]) <= 1e-9
+            hdg_interp = np.where(exact, h_valid[0] % 360.0, np.nan)
+        else:
+            hdg_rad = np.unwrap(np.deg2rad(h_valid))
+            right_idx = np.searchsorted(t_h, grid, side="left")
+            r_safe = np.minimum(right_idx, t_h.size - 1)
+            exact_hit = (right_idx < t_h.size) & (t_h[r_safe] == grid)
+            r_clip = np.clip(right_idx, 1, t_h.size - 1)
+            dt_span = t_h[r_clip] - t_h[r_clip - 1]
+            in_bounds = (grid >= t_h[0]) & (grid <= t_h[-1])
+            ok = in_bounds & (exact_hit | (dt_span <= max_gap_sec))
+            hdg_raw_interp = np.rad2deg(np.interp(grid, t_h, hdg_rad)) % 360.0
+            hdg_raw_interp = np.where(
+                hdg_raw_interp >= 360.0 - 1e-12, 0.0, hdg_raw_interp
+            )
+            hdg_interp = np.where(ok, hdg_raw_interp, np.nan)
 
     out: dict[str, object] = {
         "Datetime": pd.to_datetime(grid, unit="s"),

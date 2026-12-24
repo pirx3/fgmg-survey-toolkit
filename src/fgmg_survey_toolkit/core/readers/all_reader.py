@@ -1309,7 +1309,7 @@ def _assemble_all_headings(
                 {
                     "Datetime": pd.to_datetime(epochs, unit="s"),
                     "EpochSec": epochs,
-                    "Heading": np.where(np.isfinite(hdg), hdg % 360.0, 0.0),
+                    "Heading": np.where(np.isfinite(hdg), hdg % 360.0, np.nan),
                     "Roll": roll,
                     "Pitch": pitch,
                     "Heave": heave,
