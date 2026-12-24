@@ -816,7 +816,9 @@ def run_weather_plots(
 
     records_per_day = _HOURS_PER_DAY / config.recording_interval_hours
 
-    df_dir = df[df["directionStr"].isin(COMPASS_LABEL_TO_DEG)].copy()
+    df_dir = df[
+        df["directionStr"].isin(COMPASS_LABEL_TO_DEG) & (df["speed"] > 0)
+    ].copy()
     df_dir["direction"] = df_dir["directionStr"].map(COMPASS_LABEL_TO_DEG)
 
     stats = _compute_weather_summary_stats(df, df_dir, records_per_day)

@@ -297,3 +297,51 @@ def test_weather_plots_renders_project_and_client_in_plotly_and_pdf_metadata(
     assert captured_mpl_titles
     assert all("North Sea Survey" not in t for t in captured_mpl_titles)
     assert all("ACME Energy" not in t for t in captured_mpl_titles)
+
+
+def test_run_weather_plots_excludes_calm_and_nan_speed_from_directional_stats(
+    tmp_path: Path,
+) -> None:
+    xlsx = tmp_path / "bol_calm_nan_dir.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "BOL-Weather"
+    for _ in range(4):
+        ws.append(["BOL Header"] * 16)
+
+    records: list[tuple[object, ...]] = [
+        (datetime(2025, 7, 1, 0, 0), "SEG A", "N", 4, 14.0, 2, 1012.0, 18.0),
+        (datetime(2025, 7, 1, 6, 0), "SEG A", "SW", 6, 24.0, 3, 1010.0, 19.0),
+        # Calm row that still has a compass direction label
+        (datetime(2025, 7, 1, 12, 0), "SEG A", "N", 0, 0.0, 0, 1013.0, 20.0),
+        # NaN-speed row that still has a compass direction label
+        (datetime(2025, 7, 1, 18, 0), "SEG A", "E", None, None, 1, 1014.0, 18.5),
+    ]
+    for dt_val, seg, d_str, bft, kn, ss, pres, temp in records:
+        row: list[object] = [None] * 16
+        row[0] = dt_val
+        row[5] = seg
+        row[6] = d_str
+        row[7] = bft
+        row[8] = kn
+        row[9] = ss
+        row[14] = pres
+        row[15] = temp
+        ws.append(row)
+    wb.save(xlsx)
+
+    result = run_weather_plots(
+        WeatherPlotsConfig(
+            excel_path=xlsx,
+            output_folder=tmp_path / "out_dir_filter",
+            save_pdf=False,
+            save_png=False,
+            save_csv=False,
+            save_html=False,
+        )
+    )
+
+    assert result.stats.total_records == 4
+    assert result.stats.calm_records == 1
+    assert result.stats.directional_wind_records == 2
