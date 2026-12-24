@@ -79,6 +79,8 @@ def _parse_datetimes_smart(series: pd.Series) -> pd.Series:
     parsed = pd.to_datetime(series, errors="coerce")
     if parsed.notna().sum() == 0:
         parsed = pd.to_datetime(series, dayfirst=True, errors="coerce")
+    if isinstance(parsed.dtype, pd.DatetimeTZDtype):
+        parsed = parsed.dt.tz_convert("UTC").dt.tz_localize(None)
     return parsed
 
 
@@ -504,6 +506,13 @@ def _resolve_data_columns(
     return selected
 
 
+def _to_naive_utc_timestamp(dt: datetime) -> pd.Timestamp:
+    ts = pd.Timestamp(dt)
+    if ts.tzinfo is not None:
+        return ts.tz_convert("UTC").tz_localize(None)
+    return ts
+
+
 def _filter_and_prune_timeseries(
     df_raw: pd.DataFrame,
     parsed_dt: pd.Series,
@@ -525,9 +534,9 @@ def _filter_and_prune_timeseries(
     out_df = out_df.loc[valid_dt_mask].sort_values("Datetime", kind="mergesort")
 
     if start_time is not None:
-        out_df = out_df[out_df["Datetime"] >= pd.Timestamp(start_time)]
+        out_df = out_df[out_df["Datetime"] >= _to_naive_utc_timestamp(start_time)]
     if end_time is not None:
-        out_df = out_df[out_df["Datetime"] <= pd.Timestamp(end_time)]
+        out_df = out_df[out_df["Datetime"] <= _to_naive_utc_timestamp(end_time)]
 
     out_df = out_df.reset_index(drop=True)
     if out_df.empty:

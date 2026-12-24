@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -387,3 +388,77 @@ def test_gui_timeseries_qc_live_column_discovery(tmp_path: Path) -> None:
     assert restored["lower_limit"] is None
     assert restored["upper_limit"] == 0.25
     win2.close()
+
+
+def test_read_multicol_timeseries_filters_tz_aware_csv_with_naive_bounds(
+    tmp_path: Path,
+) -> None:
+    """UTC-Z and offset-bearing CSV timestamps normalize to naive UTC for window filtering."""
+    utc_csv = tmp_path / "utc_z.csv"
+    utc_csv.write_text(
+        "Datetime,Roll\n"
+        "2026-09-05T09:59:59Z,0.1\n"
+        "2026-09-05T10:00:00Z,0.2\n"
+        "2026-09-05T10:00:01Z,0.3\n"
+        "2026-09-05T10:00:02Z,0.4\n",
+        encoding="utf-8",
+    )
+    ds_utc = read_multicol_timeseries(
+        utc_csv,
+        start_time=datetime(2026, 9, 5, 10, 0, 0),
+        end_time=datetime(2026, 9, 5, 10, 0, 1),
+    )
+    assert ds_utc.data["Datetime"].dt.tz is None
+    assert list(ds_utc.data["Datetime"]) == [
+        pd.Timestamp("2026-09-05 10:00:00"),
+        pd.Timestamp("2026-09-05 10:00:01"),
+    ]
+    assert list(ds_utc.data["Roll"]) == [0.2, 0.3]
+
+    offset_csv = tmp_path / "offset.csv"
+    offset_csv.write_text(
+        "Datetime,Roll\n"
+        "2026-09-05T11:59:59+02:00,1.0\n"
+        "2026-09-05T12:00:00+02:00,2.0\n"
+        "2026-09-05T12:00:01+02:00,3.0\n"
+        "2026-09-05T12:00:02+02:00,4.0\n",
+        encoding="utf-8",
+    )
+    ds_off = read_multicol_timeseries(
+        offset_csv,
+        start_time=datetime(2026, 9, 5, 10, 0, 0),
+        end_time=datetime(2026, 9, 5, 10, 0, 1),
+    )
+    assert ds_off.data["Datetime"].dt.tz is None
+    assert list(ds_off.data["Datetime"]) == [
+        pd.Timestamp("2026-09-05 10:00:00"),
+        pd.Timestamp("2026-09-05 10:00:01"),
+    ]
+    assert list(ds_off.data["Roll"]) == [2.0, 3.0]
+
+
+def test_read_multicol_timeseries_filters_with_tz_aware_bounds(
+    tmp_path: Path,
+) -> None:
+    """Timezone-aware start_time/end_time bounds convert to naive UTC before filtering."""
+    naive_csv = tmp_path / "naive.csv"
+    naive_csv.write_text(
+        "Datetime,Roll\n"
+        "2026-09-05 09:59:59,0.1\n"
+        "2026-09-05 10:00:00,0.2\n"
+        "2026-09-05 10:00:01,0.3\n"
+        "2026-09-05 10:00:02,0.4\n",
+        encoding="utf-8",
+    )
+    tz_plus2 = timezone(timedelta(hours=2))
+    ds = read_multicol_timeseries(
+        naive_csv,
+        start_time=datetime(2026, 9, 5, 12, 0, 0, tzinfo=tz_plus2),
+        end_time=datetime(2026, 9, 5, 10, 0, 1, tzinfo=UTC),
+    )
+    assert ds.data["Datetime"].dt.tz is None
+    assert list(ds.data["Datetime"]) == [
+        pd.Timestamp("2026-09-05 10:00:00"),
+        pd.Timestamp("2026-09-05 10:00:01"),
+    ]
+    assert list(ds.data["Roll"]) == [0.2, 0.3]
