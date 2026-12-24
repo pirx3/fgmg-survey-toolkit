@@ -1381,3 +1381,52 @@ def test_real_em2040_kmall_extraction_and_svp_report(tmp_path: Path) -> None:
     assert len(cov_bundle.coverage_series[1].data) > 50
     assert cov_bundle.coverage_series[0].data["SwathWidthM"].mean() > 1.0
     assert cov_bundle.coverage_series[1].data["SwathWidthM"].mean() > 1.0
+
+
+def test_kmall_multipartition_mrz_runtime_fast_path_ping_count(tmp_path: Path) -> None:
+    """Multi-partition #MRZ continuation packets must not inflate runtime ping_count."""
+    t0 = int(datetime(2026, 9, 5, 4, 0, 0, tzinfo=UTC).timestamp())
+    iop_txt = "Sector coverage:\n  Max angle Port: 60 deg\n\x00".encode("latin1")
+    iop_body = struct.pack("<HHH", 6, 0, 0) + iop_txt
+    soundings = [
+        (0, 2, 0.0, -0.0010, 45.0, -50.0),
+        (0, 2, 0.0, 0.0010, 45.0, 50.0),
+    ]
+    chunks = [
+        _pack_dgm(b"#IOP", iop_body, t0),
+        _pack_mrz_coverage_ping(
+            200,
+            t0 + 1,
+            rx_ind=0,
+            num_rx=1,
+            ping_lat=54.0,
+            ping_lon=8.0,
+            soundings=soundings,
+            split_parts=2,
+        ),
+        _pack_mrz_coverage_ping(
+            201,
+            t0 + 2,
+            rx_ind=0,
+            num_rx=1,
+            ping_lat=54.0,
+            ping_lon=8.0,
+            soundings=soundings,
+            split_parts=2,
+        ),
+    ]
+    kmall_file = tmp_path / "multipart_rt.kmall"
+    kmall_file.write_bytes(b"".join(chunks))
+
+    fast_bundle = read_kmall_bundle(
+        kmall_file,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=False,
+        extract_runtime=True,
+        extract_coverage=False,
+    )
+    assert fast_bundle.runtime_summary is not None
+    assert fast_bundle.runtime_summary.total_pings == 2
+    assert fast_bundle.runtime_summary.first_ping == 200
+    assert fast_bundle.runtime_summary.last_ping == 201

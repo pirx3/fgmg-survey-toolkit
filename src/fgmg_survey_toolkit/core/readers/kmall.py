@@ -1651,14 +1651,18 @@ def read_kmall_bundle(
                     if not extract_coverage:
                         peek = fh.read(8)
                         if len(peek) == 8:
-                            ping_cnt = int(struct.unpack_from("<H", peek, 6)[0])
-                            last_global_ping_key = _record_runtime_ping(
-                                raw_runtime_segments,
-                                last_global_ping_key,
-                                kmall_path.name,
-                                ping_cnt,
-                                float(h_sec) + float(h_nsec) * 1e-9,
+                            _num_of_dgms, dgm_num = _MRZ_PART_STRUCT.unpack_from(
+                                peek, 0
                             )
+                            if dgm_num == 1:
+                                ping_cnt = int(struct.unpack_from("<H", peek, 6)[0])
+                                last_global_ping_key = _record_runtime_ping(
+                                    raw_runtime_segments,
+                                    last_global_ping_key,
+                                    kmall_path.name,
+                                    ping_cnt,
+                                    float(h_sec) + float(h_nsec) * 1e-9,
+                                )
                     else:
                         full_payload, epoch_mrz, first_frag_ping = (
                             _reassemble_mrz_fragment(
