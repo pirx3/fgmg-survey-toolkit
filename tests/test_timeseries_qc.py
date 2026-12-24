@@ -440,6 +440,27 @@ def test_read_multicol_timeseries_filters_tz_aware_csv_with_naive_bounds(
     ]
     assert list(ds_off.data["Roll"]) == [2.0, 3.0]
 
+    mixed_csv = tmp_path / "mixed_offsets.csv"
+    mixed_csv.write_text(
+        "Datetime,Roll\n"
+        "2026-03-29T00:59:59+01:00,10.0\n"
+        "2026-03-29T02:00:00+02:00,20.0\n"
+        "2026-03-29T00:00:01Z,30.0\n"
+        "2026-03-29T02:00:02+02:00,40.0\n",
+        encoding="utf-8",
+    )
+    ds_mixed = read_multicol_timeseries(
+        mixed_csv,
+        start_time=datetime(2026, 3, 29, 0, 0, 0),
+        end_time=datetime(2026, 3, 29, 0, 0, 1),
+    )
+    assert ds_mixed.data["Datetime"].dt.tz is None
+    assert list(ds_mixed.data["Datetime"]) == [
+        pd.Timestamp("2026-03-29 00:00:00"),
+        pd.Timestamp("2026-03-29 00:00:01"),
+    ]
+    assert list(ds_mixed.data["Roll"]) == [20.0, 30.0]
+
 
 def test_read_multicol_timeseries_filters_with_tz_aware_bounds(
     tmp_path: Path,
@@ -670,3 +691,7 @@ def test_timeseries_qc_stacked_escapes_html_in_subplot_titles(
         if include_histogram:
             assert "O2 &lt;pct&gt; &amp; raw Distribution" in ann_texts
         assert all("<pct>" not in txt for txt in ann_texts)
+        table_col_cells = list(fig.data[0].cells.values[0])
+        assert "O2 &lt;pct&gt; &amp; raw" in table_col_cells
+        assert all("<pct>" not in str(cell) for cell in table_col_cells)
+        assert fig.layout.yaxis.title.text == "O2 &lt;pct&gt; &amp; raw"

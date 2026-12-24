@@ -483,7 +483,7 @@ def _in_spec_fill_color(in_spec_pct: float | None) -> str:
 
 def _format_stats_table_row(st: ColumnQcStats) -> list[str]:
     return [
-        st.column,
+        escape_plotly_html(st.column),
         f"{st.count:,}",
         f"{st.missing_count:,}",
         f"{st.frequency_hz:.2f}" if st.frequency_hz > 0 else "—",
@@ -782,7 +782,12 @@ def _build_stacked_qc_figure(
             annotate=True,
         )
 
-        fig.update_yaxes(title_text=st.column, title_standoff=10, row=row_idx, col=1)
+        fig.update_yaxes(
+            title_text=escape_plotly_html(st.column),
+            title_standoff=10,
+            row=row_idx,
+            col=1,
+        )
         if config.include_histogram:
             if idx > 0:
                 # Synchronize x-axes across stacked time-series when 2-column histogram layout is used

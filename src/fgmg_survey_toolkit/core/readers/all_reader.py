@@ -1304,10 +1304,6 @@ def _assemble_all_headings(
                 merged_h_here = True
                 h_merged_into_att = True
 
-        # Replace remaining NaN headings with 0.0 only if motion channels are valid
-        if not np.any(np.isfinite(hdg)):
-            hdg = np.zeros_like(epochs)
-
         df_hdg = (
             pd.DataFrame(
                 {

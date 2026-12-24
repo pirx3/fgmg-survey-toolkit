@@ -1184,7 +1184,10 @@ def resample_heading_1hz(df: pd.DataFrame, *, max_gap_sec: float = 2.0) -> pd.Da
         h_valid = hdg_vals[finite_hdg]
         if t_h.size == 1:
             exact = np.abs(grid - t_h[0]) <= 1e-9
-            hdg_interp = np.where(exact, h_valid[0] % 360.0, np.nan)
+            h_single = float(h_valid[0] % 360.0)
+            if h_single >= 360.0 - 1e-12:
+                h_single = 0.0
+            hdg_interp = np.where(exact, h_single, np.nan)
         else:
             hdg_rad = np.unwrap(np.deg2rad(h_valid))
             right_idx = np.searchsorted(t_h, grid, side="left")

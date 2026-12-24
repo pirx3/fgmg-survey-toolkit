@@ -76,9 +76,15 @@ def _split_line(line: str, delimiter: str | None) -> list[str]:
 
 def _parse_datetimes_smart(series: pd.Series) -> pd.Series:
     """Parse timestamps preferring ISO-8601 order, falling back to day-first if needed."""
-    parsed = pd.to_datetime(series, errors="coerce")
+    try:
+        parsed = pd.to_datetime(series, errors="coerce")
+    except ValueError:
+        parsed = pd.to_datetime(series, utc=True, errors="coerce")
     if parsed.notna().sum() == 0:
-        parsed = pd.to_datetime(series, dayfirst=True, errors="coerce")
+        try:
+            parsed = pd.to_datetime(series, dayfirst=True, errors="coerce")
+        except ValueError:
+            parsed = pd.to_datetime(series, dayfirst=True, utc=True, errors="coerce")
     if isinstance(parsed.dtype, pd.DatetimeTZDtype):
         parsed = parsed.dt.tz_convert("UTC").dt.tz_localize(None)
     return parsed

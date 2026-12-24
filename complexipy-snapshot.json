@@ -53,7 +53,7 @@
       },
       {
         "name": "_assemble_all_headings",
-        "complexity": 39
+        "complexity": 37
       },
       {
         "name": "read_all_bundle",

@@ -574,23 +574,23 @@ def run_svp_comparison(
         client_logo=config.client_logo,
         log=log,
     )
-    if config.save_png:
-        png_path = (
-            out_dir / f"{config.primary_path.stem}_vs_{config.secondary_path.stem}.png"
-        )
-        try:
+    try:
+        if config.save_png:
+            png_path = (
+                out_dir
+                / f"{config.primary_path.stem}_vs_{config.secondary_path.stem}.png"
+            )
             fig.savefig(png_path, format="png", dpi=DPI_DEFAULT, bbox_inches="tight")
-        except Exception:
-            plt.close(fig)
-            raise
-        emit_log(log, "info", f"Saved PNG: {png_path.name}")
+            emit_log(log, "info", f"Saved PNG: {png_path.name}")
 
-    save_matplotlib_figure_outputs(
-        fig,
-        pdf_path,
-        pdf_metadata=pdf_metadata,
-        save_png=False,
-    )
+        save_matplotlib_figure_outputs(
+            fig,
+            pdf_path,
+            pdf_metadata=pdf_metadata,
+            save_png=False,
+        )
+    finally:
+        plt.close(fig)
     emit_log(log, "success", f"Saved comparison PDF: {pdf_path}")
 
     if progress:

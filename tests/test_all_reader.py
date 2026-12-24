@@ -14,10 +14,7 @@ from typer.testing import CliRunner
 
 from fgmg_survey_toolkit.cli import app as cli_app
 from fgmg_survey_toolkit.core.models import SvpReportConfig
-from fgmg_survey_toolkit.core.readers.all_reader import (
-    _interp_with_gap_guard,
-    read_all_bundle,
-)
+from fgmg_survey_toolkit.core.readers.all_reader import read_all_bundle
 from fgmg_survey_toolkit.core.readers.kmall import build_combined_coverage_series
 from fgmg_survey_toolkit.core.readers.mbes import discover_mbes_files, read_mbes_bundle
 from fgmg_survey_toolkit.core.tools.dgnss_verification import (
@@ -1038,26 +1035,54 @@ def test_all_partial_invalid_attitude_heading_preserves_nan_without_north_spikes
     assert np.allclose(hz_df["Heave"].to_numpy(dtype=float), 0.2)
 
 
-def test_all_interp_with_gap_guard_preserves_exact_hit_after_gap() -> None:
-    """Exact-hit target timestamps adjacent to a gap must remain valid, not NaN."""
-    src_t = np.array([100.0, 101.0, 110.0, 111.0], dtype=np.float64)
-    src_v = np.array([10.0, 11.0, 20.0, 21.0], dtype=np.float64)
-    target_t = np.array([100.0, 105.0, 110.0, 111.0], dtype=np.float64)
+def test_all_heading_merge_preserves_exact_hit_after_gap_and_all_invalid_nan(
+    tmp_path: Path,
+) -> None:
+    """Public read_all_bundle seam: exact-hit 0x48 heading after a >2s gap stays valid, and all-invalid headings stay NaN."""
+    # 1. Exact-hit 0x48 heading merged into 0x41 attitude across a >2s gap (seconds 0, 1, 5, 10, 11)
+    chunks: list[bytes] = [_pack_install_i("STC=0")]
+    for sec in (0, 1, 5, 10, 11):
+        body = struct.pack("<HHHhhhH", 1, 0, 0, 100, -50, 20, 0xFFFF) + bytes([0x01])
+        chunks.append(_pack_all_dgm(0x41, body, time_ms=3_600_000 + sec * 1000))
+    chunks.append(_pack_hdg_h([(0, 10.0), (1000, 11.0)], time_ms=3_600_000))
+    chunks.append(_pack_hdg_h([(0, 20.0), (1000, 21.0)], time_ms=3_610_000))
 
-    vals, ok = _interp_with_gap_guard(target_t, src_t, src_v, max_gap_sec=2.0)
-    assert list(ok) == [True, False, True, True]
-    assert np.isnan(vals[1])
-    assert np.allclose(vals[[0, 2, 3]], [10.0, 20.0, 21.0])
+    gap_file = tmp_path / "hdg_gap_exact_hit.all"
+    gap_file.write_bytes(b"".join(chunks))
 
-    lead_t = np.array([100.0, 110.0, 111.0], dtype=np.float64)
-    lead_v = np.array([180.0, 190.0, 191.0], dtype=np.float64)
-    lead_target = np.array([100.0, 105.0, 110.0], dtype=np.float64)
-    vals2, ok2 = _interp_with_gap_guard(
-        lead_target, lead_t, lead_v, max_gap_sec=2.0, circular_deg=True
+    bundle = read_all_bundle(
+        gap_file,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=True,
+        extract_runtime=False,
+        resample_1hz=False,
     )
-    assert list(ok2) == [True, False, True]
-    assert np.isnan(vals2[1])
-    assert np.allclose(vals2[[0, 2]], [180.0, 190.0])
+    df = bundle.heading_series[0].data
+    assert len(df) == 5
+    assert np.isnan(df["Heading"].iloc[2])
+    assert np.allclose(df["Heading"].iloc[[0, 1, 3, 4]], [10.0, 11.0, 20.0, 21.0])
+
+    # 2. All-invalid attitude headings with no 0x48 must stay NaN, never coerced to 0.0°
+    all_inv_chunks: list[bytes] = [_pack_install_i("STC=0")]
+    for sec in range(4):
+        body = struct.pack("<HHHhhhH", 1, 0, 0, 100, -50, 20, 0xFFFF) + bytes([0x01])
+        all_inv_chunks.append(_pack_all_dgm(0x41, body, time_ms=3_600_000 + sec * 1000))
+
+    inv_file = tmp_path / "all_invalid_hdg.all"
+    inv_file.write_bytes(b"".join(all_inv_chunks))
+    inv_bundle = read_all_bundle(
+        inv_file,
+        extract_svp=False,
+        extract_position=False,
+        extract_heading=True,
+        extract_runtime=False,
+        resample_1hz=True,
+    )
+    inv_df = inv_bundle.heading_series[0].data
+    assert len(inv_df) == 4
+    assert np.all(np.isnan(inv_df["Heading"].to_numpy(dtype=float)))
+    assert np.allclose(inv_df["Roll"].to_numpy(dtype=float), 1.0)
 
 
 def test_read_mbes_bundle_rejects_unsupported_file_list(tmp_path: Path) -> None:
