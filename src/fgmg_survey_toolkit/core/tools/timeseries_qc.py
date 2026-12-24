@@ -715,8 +715,8 @@ def _build_stacked_qc_figure(
         175 + table_height_px + plot_row_px * n_cols + v_gap_px * (total_rows - 1),
     )
     plot_area_px = max(400, total_height - 190)
-    max_valid_v_spacing = max(0.02, (1.0 / total_rows) - 0.02)
-    v_spacing = min(max_valid_v_spacing, max(0.04, v_gap_px / plot_area_px))
+    max_valid_v_spacing = 0.85 / (total_rows - 1)
+    v_spacing = min(max_valid_v_spacing, max(0.0, v_gap_px / plot_area_px))
     tbl_frac = min(0.26, max(0.10, table_height_px / plot_area_px))
     rem_frac = (1.0 - tbl_frac) / n_cols
     row_heights = [tbl_frac] + [rem_frac] * n_cols

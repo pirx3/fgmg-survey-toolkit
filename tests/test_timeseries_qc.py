@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
@@ -579,3 +580,50 @@ def test_timeseries_qc_decimated_series_preserves_segments_and_breaks_true_gaps(
     trace_gap = next(t for t in fig_gap.data if t.type == "scattergl")
     y_gap = np.asarray(trace_gap.y, dtype=float)
     assert int(np.isnan(y_gap).sum()) == 2
+
+
+def test_timeseries_qc_stacked_handles_many_columns_without_spacing_error(
+    tmp_path: Path,
+) -> None:
+    """Stacked layout with >= 51 numeric columns must keep vertical_spacing below Plotly's limit."""
+    n_cols = 52  # total_rows = 53 >= 52
+    cols = [f"Ch_{i:02d}" for i in range(n_cols)]
+    times = pd.date_range("2026-09-05 10:00:00", periods=5, freq="1s")
+    data: dict[str, object] = {"Datetime": times}
+    for i, col in enumerate(cols):
+        data[col] = np.linspace(float(i), float(i) + 1.0, len(times))
+    df = pd.DataFrame(data)
+    freq = FrequencyInfo(
+        frequency_hz=1.0,
+        sample_count=len(times),
+        median_dt_s=1.0,
+        large_gap_count=0,
+        max_gap_s=0.0,
+    )
+    ds = MultiColTimeSeries(
+        source_path=tmp_path / "many_cols.csv",
+        datetime_label="Datetime",
+        data_columns=cols,
+        data=df,
+        frequency=freq,
+        total_rows_raw=len(times),
+        dropped_invalid_dt_rows=0,
+    )
+    stats_list = [compute_column_qc_stats(df, col, freq) for col in cols]
+    cfg = TimeSeriesQcConfig(
+        input_path=ds.source_path,
+        output_folder=tmp_path / "out",
+        data_columns=tuple(cols),
+        layout_mode="Stacked",
+        show_mean=False,
+        show_1sigma=False,
+        show_2sigma=False,
+        include_histogram=False,
+        highlight_exceedances=False,
+        save_csv=False,
+        offline_html=False,
+    )
+
+    fig = make_timeseries_qc_plotly_figure(ds, stats_list, cfg)
+    assert isinstance(fig, go.Figure)
+    assert len([t for t in fig.data if t.type == "scattergl"]) == n_cols
