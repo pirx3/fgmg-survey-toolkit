@@ -1284,6 +1284,7 @@ def _assemble_all_headings(
         )
 
         # Merge dedicated H (0x48) heading when H is active or A's heading is missing/zero
+        merged_h_here = False
         if (
             h_src_t.size > 0
             and is_active
@@ -1298,6 +1299,7 @@ def _assemble_all_headings(
             )
             if np.any(h_ok):
                 hdg = np.where(h_ok, h_interp, hdg)
+                merged_h_here = True
                 h_merged_into_att = True
 
         # Replace remaining NaN headings with 0.0 only if motion channels are valid
@@ -1324,9 +1326,7 @@ def _assemble_all_headings(
 
         src_lbl = "NetAtt" if att_source_kind.get(s_id) == "n" else "ATTI"
         display_idx = (s_id - 1) if src_lbl == "NetAtt" else (s_id + 1)
-        label = f"{src_lbl}_{display_idx}" + (
-            " + HDG(H)" if h_merged_into_att and is_active else ""
-        )
+        label = f"{src_lbl}_{display_idx}" + (" + HDG(H)" if merged_h_here else "")
         installation.attitude_sensors[s_id] = KmallSensorMeta(
             sensor_id=s_id,
             label=label,
