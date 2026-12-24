@@ -421,31 +421,25 @@ def _parse_s01_rows(
     # Include the inline sample carried on line 0 if present (indices 7..10)
     if len(header_fields) >= 9:
         try:
-            d0 = float(header_fields[7])
-            sv0 = float(header_fields[8])
-            t0 = (
-                float(header_fields[9])
-                if len(header_fields) > 9 and header_fields[9]
-                else None
-            )
-            s0 = (
-                float(header_fields[10])
-                if len(header_fields) > 10 and header_fields[10]
-                else None
-            )
+            d0 = float(header_fields[7].strip())
+            sv0 = float(header_fields[8].strip())
+            t0_str = header_fields[9].strip() if len(header_fields) > 9 else ""
+            s0_str = header_fields[10].strip() if len(header_fields) > 10 else ""
+            t0 = float(t0_str) if t0_str else None
+            s0 = float(s0_str) if s0_str else None
             rows.append((d0, sv0, t0, s0))
         except ValueError:
             pass
 
     for line in body_lines:
-        parts = [p.strip() for p in line.split(",") if p.strip() != ""]
-        if len(parts) < 2:
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2 or not parts[0] or not parts[1]:
             continue
         try:
             depth = float(parts[0])
             sv = float(parts[1])
-            temp = float(parts[2]) if len(parts) >= 3 else None
-            sal = float(parts[3]) if len(parts) >= 4 else None
+            temp = float(parts[2]) if len(parts) >= 3 and parts[2] else None
+            sal = float(parts[3]) if len(parts) >= 4 and parts[3] else None
             rows.append((depth, sv, temp, sal))
         except ValueError:
             continue

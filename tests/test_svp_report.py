@@ -558,3 +558,29 @@ def test_svp_map_escapes_xss_in_popups_and_json(tmp_path: Path) -> None:
     assert plotted == 1
     assert "<script>alert(" not in html_doc
     assert "<img src=x" not in html_doc
+
+
+def test_read_s01_preserves_blank_temp_column_and_whitespace_inline_header(
+    tmp_path: Path,
+) -> None:
+    """Blank Temp fields in .s01 must not shift Salinity into Temp or drop line-0."""
+    s01_text = (
+        "$MVS01,00103,0180,150111,01,11,2024,0.50,1529.97,  ,38.2886,\n"
+        "10.50,1528.40,,38.2000,\n"
+        "25.00,1525.10,16.200,38.1500,\n"
+        "4046.12,N,00945.49,E,0.0,AML_CTD_SV*7A\\\n"
+    )
+    s01_file = tmp_path / "blank_temp.s01"
+    s01_file.write_text(s01_text, encoding="utf-8")
+
+    prof = read_svp_file(s01_file, remove_zero_depth=True)
+    df = prof.data.reset_index(drop=True)
+    assert len(df) == 3
+    assert df.loc[0, "Depth"] == pytest.approx(0.50)
+    assert df["Temp"].isna().iloc[0]
+    assert df.loc[0, "Salinity"] == pytest.approx(38.2886)
+    assert df.loc[1, "Depth"] == pytest.approx(10.50)
+    assert df["Temp"].isna().iloc[1]
+    assert df.loc[1, "Salinity"] == pytest.approx(38.2000)
+    assert df.loc[2, "Temp"] == pytest.approx(16.200)
+    assert df.loc[2, "Salinity"] == pytest.approx(38.1500)
