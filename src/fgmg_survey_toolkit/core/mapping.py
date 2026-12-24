@@ -1491,7 +1491,7 @@ def _build_kmall_tracks_payload(
 
         tracks_payload.append(
             {
-                "name": layer_name,
+                "name": _escape(layer_name),
                 "color": color,
                 "weight": 3.2 if is_primary_track else 2.4,
                 "dash_array": None if is_primary_track else "7, 5",
@@ -1630,7 +1630,7 @@ def _build_kmall_coverages_payload(
             {
                 "rx_id": cov.rx_id,
                 "label": cov.label,
-                "name": cov_layer_name,
+                "name": _escape(cov_layer_name),
                 "color": cov_color,
                 "visible_by_default": visible_default,
                 "port_tooltip": _escape(f"{cov.label} — Port Limit"),

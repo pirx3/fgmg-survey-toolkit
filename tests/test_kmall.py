@@ -844,6 +844,10 @@ def test_kmall_track_map_gap_splitting_null_filtering_and_xss() -> None:
     assert len(payload["coverages"]) == 1
     assert len(payload["coverages"][0]["segments"]) == 2
     assert len(payload["coverages"][0]["segments"][0]["polygon"]) == 4
+    assert "<script>" not in payload["tracks"][0]["name"]
+    assert "&lt;script&gt;" in payload["tracks"][0]["name"]
+    assert "<script>" not in payload["coverages"][0]["name"]
+    assert "&lt;script&gt;" in payload["coverages"][0]["name"]
 
 
 def test_kmall_mrz_coverage_dual_rx_filtering_and_multipartition(
