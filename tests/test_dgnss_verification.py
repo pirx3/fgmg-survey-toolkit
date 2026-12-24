@@ -32,6 +32,8 @@ from fgmg_survey_toolkit.core.timeseries import (
 )
 from fgmg_survey_toolkit.core.tools.dgnss_verification import (
     DgnssVerificationConfig,
+    compute_dgnss_stats,
+    make_dgnss_plotly_figure,
     run_dgnss_verification,
 )
 from fgmg_survey_toolkit.gui.app import MainWindow
@@ -318,3 +320,49 @@ def test_gui_dgnss_populates_project_gnss_sensors(
     assert vals["location"] == "Trapani"
     assert vals["leap_seconds"] == 18
     window.close()
+
+
+def test_make_dgnss_plotly_figure_escapes_html_in_system_names(tmp_path: Path) -> None:
+    obs_name = "GNSS <Primary> & Backup"
+    ref_name = "Ref <PPP> & RTK"
+    merged_df = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(
+                ["2025-06-12 20:00:00", "2025-06-12 20:00:01", "2025-06-12 20:00:02"]
+            ),
+            "UTM_EASTING_Observed": [454915.10, 454915.12, 454915.11],
+            "UTM_NORTHING_Observed": [3970578.20, 3970578.21, 3970578.19],
+            "UTM_EASTING_Reference": [454915.15, 454915.16, 454915.15],
+            "UTM_NORTHING_Reference": [3970578.25, 3970578.26, 3970578.24],
+            "Delta Easting": [0.05, 0.04, 0.04],
+            "Delta Northing": [0.05, 0.05, 0.05],
+        }
+    )
+    stats = compute_dgnss_stats(merged_df, time_system_label="UTC")
+    config = DgnssVerificationConfig(
+        observed_path=tmp_path / "obs.txt",
+        reference_path=tmp_path / "ref.pos",
+        output_folder=tmp_path,
+        observed_name=obs_name,
+        reference_name=ref_name,
+    )
+
+    fig = make_dgnss_plotly_figure(merged_df, stats, config)
+
+    escaped_obs = "GNSS &lt;Primary&gt; &amp; Backup"
+    escaped_ref = "Ref &lt;PPP&gt; &amp; RTK"
+
+    annotation_texts = [str(ann.text) for ann in fig.layout.annotations]
+    assert any(
+        escaped_obs in text and escaped_ref in text for text in annotation_texts
+    )
+    for text in annotation_texts:
+        assert "<Primary>" not in text
+        assert "<PPP>" not in text
+
+    table_trace = fig.data[0]
+    flat_cells = [str(cell) for col in table_trace.cells.values for cell in col]
+    assert any(escaped_obs in cell and escaped_ref in cell for cell in flat_cells)
+    for cell in flat_cells:
+        assert "<Primary>" not in cell
+        assert "<PPP>" not in cell

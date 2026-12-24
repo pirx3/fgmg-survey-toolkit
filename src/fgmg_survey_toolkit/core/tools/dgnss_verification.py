@@ -456,7 +456,10 @@ def _add_dgnss_summary_table(
         "95% Radial (m)",
     ]
     summary_cells = [
-        [f"{config.observed_name} vs {config.reference_name}"],
+        [
+            f"{escape_plotly_html(config.observed_name)} vs "
+            f"{escape_plotly_html(config.reference_name)}"
+        ],
         [f"{stats.delta_mean_e:+.4f}"],
         [f"{stats.delta_mean_n:+.4f}"],
         [f"±{stats.delta_sd2_e:.4f}"],
@@ -574,7 +577,10 @@ def make_dgnss_plotly_figure(
         horizontal_spacing=0.08,
         subplot_titles=(
             "Verification Summary",
-            f"Positions: {config.observed_name} vs. {config.reference_name}",
+            (
+                f"Positions: {escape_plotly_html(config.observed_name)} "
+                f"vs. {escape_plotly_html(config.reference_name)}"
+            ),
             "Delta Easting vs. Delta Northing (Ref − Obs)",
             f"Delta Easting & Northing Time-Series ({stats.time_system_label})",
         ),
