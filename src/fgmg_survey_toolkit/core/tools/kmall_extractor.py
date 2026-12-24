@@ -369,7 +369,8 @@ def _export_svp_casts(
         )
 
         has_ctd = bool(
-            (cast.data["Temp"] != 0).any() or (cast.data["Salinity"] != 0).any()
+            (cast.data["Temp"].notna() & (cast.data["Temp"] != 0)).any()
+            or (cast.data["Salinity"].notna() & (cast.data["Salinity"] != 0)).any()
         )
         if config.export_full_metadata and has_ctd:
             ctd_csv = out_dir / f"{idx:03d}_{base_prefix}_{ts_tag}_ctd.csv"

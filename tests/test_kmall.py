@@ -1507,3 +1507,42 @@ def test_kmall_extractor_respects_cancel_event(tmp_path: Path) -> None:
         )
     assert post_read_event.is_set()
     assert list(out_post_read.iterdir()) == []
+
+
+def test_kmall_extractor_skips_ctd_csv_for_nan_temp_salinity(tmp_path: Path) -> None:
+    """SVP casts with NaN Temp and Salinity must export .asvp without a bogus _ctd.csv."""
+    t0 = int(datetime(2026, 9, 5, 5, 0, 0, tzinfo=UTC).timestamp())
+    svp_pts = [
+        (0.0, 1526.4, float("nan"), float("nan")),
+        (5.0, 1525.2, float("nan"), float("nan")),
+        (10.0, 1523.8, 0.0, float("nan")),
+    ]
+    svp_hdr = struct.pack("<HH4sIdd", 28, len(svp_pts), b"S00\x00", t0, 45.20, -3.10)
+    svp_body = svp_hdr + b"".join(
+        struct.pack("<ffIff", d, sv, 0, tmp, sal) for d, sv, tmp, sal in svp_pts
+    )
+    kmall_file = tmp_path / "svp_nan_ctd.kmall"
+    kmall_file.write_bytes(_pack_dgm(b"#SVP", svp_body, t0))
+
+    out_dir = tmp_path / "svp_nan_out"
+    res = run_kmall_extractor(
+        KmallExtractorConfig(
+            input_path=kmall_file,
+            output_folder=out_dir,
+            extract_svp=True,
+            extract_position=False,
+            extract_heading=False,
+            extract_motion=False,
+            extract_runtime=False,
+            extract_coverage=False,
+            export_full_metadata=True,
+            save_map=False,
+            save_motion_html=False,
+        )
+    )
+
+    assert len(res.svp_files) == 1
+    assert res.svp_files[0].suffix == ".asvp"
+    assert res.svp_files[0].is_file()
+    assert not any(p.name.endswith("_ctd.csv") for p in res.svp_files)
+    assert list(out_dir.glob("*_ctd.csv")) == []
