@@ -1,6 +1,6 @@
 [project]
 name = "fgmg-survey-toolkit"
-version = "0.2.0"
+version = "0.3.0"
 description = "FGMG Survey Toolkit — QGIS-independent desktop (PySide6) and batch CLI (Typer) hydrographic QC, KMALL extraction & reporting toolkit"
 readme = "README.md"
 authors = [

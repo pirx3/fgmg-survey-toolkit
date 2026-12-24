@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+### Added
+- **Cognitive Complexity Quality Gate (`complexipy`)**:
+  - Configured `[tool.complexipy]` in `pyproject.toml` (`paths = ["src"]`, `max-complexity-allowed = 15`) with a committed one-way ratchet snapshot (`complexipy-snapshot.json`).
+  - Added offline-safe local `uv` hooks in `.pre-commit-config.yaml` (`ruff format --check`, `ruff check`, `mypy src/`, `complexipy src/`) and a `complexipy` step in GitHub Actions CI.
+  - Documented complexipy triage, refactoring, and snapshot-ratchet rules in `Agents.md`.
+- **Expanded Regression Test Suite**: grew automated test coverage from 60 to **99 tests** covering MBES/KMALL/ALL edge cases, SVP formats & stem collisions, timezone normalization, Plotly HTML escaping, decimated time-series gap handling, weather calm/cancellation guards, and GUI CLI command building.
+
+### Changed
+- **Codebase-Wide Maintainability Refactoring**: applied 127 structured refactorings across all 35 source modules—extracting reusable widgets into `gui/widgets.py`, splitting complex readers, mapping, reporting, CLI, and GUI routines into cohesive helpers, removing dead code, and consolidating repeated configuration and plotting logic without changing behavior.
+
+### Fixed
+- **Mapping & Interactive Reports**:
+  - Escaped Leaflet layer-control overlay names to prevent DOM-based XSS (`B1`), guarded optional `Datetime` columns in track maps (`B2`), and fixed ISO-seconds parsing, `svp_number == 0`, and tie-breaker ordering in SVP map sorting (`B3`).
+  - Escaped user system/column labels with `escape_plotly_html` across DGNSS Verification (`B19`), Heading Verification (`B20`), Time-Series QC (`B23`), and System Comparison (`B24`) Plotly subplot titles, summary tables, and axis labels.
+  - Applied manual Y-axis limits (`yaxis_autoscale_abs`/`delta`) in System Comparison Plotly HTML reports (`B25`).
+- **MBES (`.kmall` & `.all`) Readers & Extractor**:
+  - Ignored continuation partitions in `#MRZ` runtime ping counting (`B4`).
+  - Preserved `NaN` for invalid Attitude headings instead of coercing to `0.0°` (Due North) and updated 1 Hz circular heading resampling to unwrap finite epochs with `max_gap_sec` and `360° -> 0°` clamping (`B5`).
+  - Scoped `HDG(H)` merge label flag per attitude sensor (`B6`), preserved exact-hit epochs adjacent to gaps in `.kmall` and `.all` gap-guarded resamplers (`B7`, `B8`), and rejected unsupported file extensions passed explicitly to `read_mbes_bundle` (`B12`).
+  - Added `cancel_event` checkpoints before `output_folder` creation and across post-read KMALL export stages (`B30`), and ignored `NaN` Temp/Salinity when deciding whether to export `_ctd.csv` (`B31`).
+- **SVP, Time-Series, Heading & Weather Tools**:
+  - Preserved positional columns and trimmed optional inline header fields in MVP `.s01` reader (`B9`).
+  - Normalized tz-aware CSV timestamps (including mixed UTC offsets) and tz-aware time bounds to naive UTC (`B10`), and matched exact numeric header names before 1-based `datetime_col` indexing (`B11`).
+  - Kept SVP Report skipped-file progress monotonic within `0–90%` (`B13`), disambiguated colliding cast output stems and map popup links (`B14`), omitted blank time/`UTC` in date-only Plotly subtitles (`B15`), and listed `SUPPORTED_SVP_EXTENSIONS` dynamically in empty-folder errors (`B16`).
+  - Rejected non-finite (`NaN`/`inf`) `depth_step` values in SVP Comparison (`B17`) and ensured Matplotlib figures always close in a `finally:` block.
+  - Moved static 2σ outlier filtering in Heading Verification to run after merging with observed heading (`B18`).
+  - Fixed Time-Series QC decimated gap detection so `> 1.25M`-row continuous series do not render blank (`B21`), and clamped stacked `vertical_spacing` below Plotly's `1 / (rows - 1)` limit for 51+ columns (`B22`).
+  - Rendered `project_name` and `client_name` in Weather Plots Plotly subtitles and PDF metadata (`B26`), excluded calm/NaN-speed rows from directional wind stats (`B27`), respected `config.date_format` in Plotly subtitles (`B28`), and added post-load/render/export cancellation checks (`B29`).
+- **GUI CLI Command Builder**:
+  - Switched `system_comparison` form-value keys to canonical `tool_specs.py` names (`B32`), guarded `None` values in `_add_bool` to avoid spurious `--no-*` flags (`B33`), and emitted `--keep-zero-depth` for `svp_comparison` when `remove_zero_depth` is `False` (`B34`).
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
