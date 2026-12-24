@@ -559,7 +559,8 @@ def _plotly_subtitle(stats: SvpStats) -> str:
     if stats.vessel_name:
         parts.append(f"Vessel: {stats.vessel_name}")
     if stats.date:
-        parts.append(f"{stats.date} {stats.time or ''} UTC".strip())
+        time_str = (stats.time or "").strip()
+        parts.append(f"{stats.date} {time_str} UTC" if time_str else stats.date)
     if stats.max_depth is not None:
         parts.append(f"Max Depth: {stats.max_depth:.1f} m")
     if stats.mean_sv is not None:

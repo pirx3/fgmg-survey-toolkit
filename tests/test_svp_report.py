@@ -756,3 +756,25 @@ def test_run_svp_report_disambiguates_same_filename_across_subdirectories(
         assert f"001_Cast_unb_2.{ext}" not in casts_by_lat[54.5]
         assert f"001_Cast_unb_2.{ext}" in casts_by_lat[55.5]
         assert f"001_Cast_unb.{ext}" not in casts_by_lat[55.5]
+
+
+def test_plotly_subtitle_omits_blank_time_and_utc(tmp_path: Path) -> None:
+    """Plotly subtitle omits blank time and 'UTC' when stats.time is absent."""
+    unb_file = tmp_path / "001_Cast.unb"
+    unb_file.write_text(SAMPLE_UNB, encoding="utf-8")
+
+    prof_with_time = read_svp_file(unb_file)
+    assert prof_with_time.stats.date == "29/06/2025"
+    assert prof_with_time.stats.time == "14:30"
+    fig_with_time = make_svp_plotly_figure([prof_with_time], title="Test SVP")
+    title_with_time = fig_with_time.layout.title.text
+    assert " | 29/06/2025 14:30 UTC | " in title_with_time
+
+    for missing_time in (None, ""):
+        prof_no_time = read_svp_file(unb_file)
+        prof_no_time.stats.time = missing_time
+        fig_no_time = make_svp_plotly_figure([prof_no_time], title="Test SVP")
+        title_no_time = fig_no_time.layout.title.text
+        assert " | 29/06/2025 | " in title_no_time
+        assert "UTC" not in title_no_time
+        assert "  " not in title_no_time
