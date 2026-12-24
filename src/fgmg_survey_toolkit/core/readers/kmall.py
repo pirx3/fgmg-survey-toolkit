@@ -1112,12 +1112,16 @@ def _interpolate_to_1hz_grid(
         return np.array([], dtype=np.float64), idx_unique
 
     grid = np.arange(t_start, t_end + 1.0, 1.0, dtype=np.float64)
-    # Exclude grid points that fall inside data gaps > max_gap_sec
-    right_idx = np.searchsorted(t_u, grid, side="left")
-    right_idx = np.clip(right_idx, 1, t_u.size - 1)
+    # Exclude grid points that fall inside data gaps > max_gap_sec, keeping exact hits
+    raw_right = np.searchsorted(t_u, grid, side="left")
+    safe_right = np.minimum(raw_right, t_u.size - 1)
+    exact_hit = (raw_right < t_u.size) & (t_u[safe_right] == grid)
+    right_idx = np.clip(raw_right, 1, t_u.size - 1)
     left_idx = right_idx - 1
     dt_span = t_u[right_idx] - t_u[left_idx]
-    valid_mask = (grid >= t_u[0]) & (grid <= t_u[-1]) & (dt_span <= max_gap_sec)
+    valid_mask = (
+        (grid >= t_u[0]) & (grid <= t_u[-1]) & (exact_hit | (dt_span <= max_gap_sec))
+    )
     return grid[valid_mask], idx_unique
 
 

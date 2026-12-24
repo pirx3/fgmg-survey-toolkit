@@ -35,6 +35,8 @@ from fgmg_survey_toolkit.core.readers.kmall import (
     KmallSensorSeries,
     parse_iop_text,
     read_kmall_bundle,
+    resample_heading_1hz,
+    resample_position_1hz,
     select_kmall_sensor,
 )
 from fgmg_survey_toolkit.core.readers.svp import read_svp_file
@@ -1430,3 +1432,36 @@ def test_kmall_multipartition_mrz_runtime_fast_path_ping_count(tmp_path: Path) -
     assert fast_bundle.runtime_summary.total_pings == 2
     assert fast_bundle.runtime_summary.first_ping == 200
     assert fast_bundle.runtime_summary.last_ping == 201
+
+
+def test_kmall_1hz_resampler_preserves_exact_hit_epochs_after_gap() -> None:
+    """Exact-hit whole-second epochs adjacent to a data gap must not be dropped."""
+    t_vals = np.array([100.0, 101.0, 110.0, 111.0], dtype=np.float64)
+    pos_df = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(t_vals, unit="s"),
+            "EpochSec": t_vals,
+            "Lat": [54.0, 54.001, 54.010, 54.011],
+            "Lon": [8.0, 8.001, 8.010, 8.011],
+            "Height": [10.0, 10.1, 10.2, 10.3],
+            "SOG": [3.0, 3.0, 3.0, 3.0],
+            "COG": [90.0, 90.0, 90.0, 90.0],
+        }
+    )
+    res_pos = resample_position_1hz(pos_df, max_gap_sec=2.0)
+    assert list(res_pos["EpochSec"]) == [100.0, 101.0, 110.0, 111.0]
+
+    t_lead_gap = np.array([100.0, 110.0, 111.0], dtype=np.float64)
+    hdg_df = pd.DataFrame(
+        {
+            "Datetime": pd.to_datetime(t_lead_gap, unit="s"),
+            "EpochSec": t_lead_gap,
+            "Heading": [180.0, 181.0, 182.0],
+            "Roll": [0.1, 0.2, 0.3],
+            "Pitch": [0.0, 0.0, 0.0],
+            "Heave": [0.0, 0.0, 0.0],
+        }
+    )
+    res_hdg = resample_heading_1hz(hdg_df, max_gap_sec=2.0)
+    assert list(res_hdg["EpochSec"]) == [100.0, 110.0, 111.0]
+    assert np.allclose(res_hdg["Heading"], [180.0, 181.0, 182.0])
