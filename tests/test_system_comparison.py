@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication
@@ -14,6 +15,8 @@ from fgmg_survey_toolkit.core.project import ProjectConfig
 from fgmg_survey_toolkit.core.readers.timeseries import read_generic_timeseries
 from fgmg_survey_toolkit.core.tools.system_comparison import (
     SystemComparisonConfig,
+    compute_system_comparison_stats,
+    make_system_comparison_plotly_figure,
     run_system_comparison,
 )
 from fgmg_survey_toolkit.gui.app import MainWindow
@@ -174,3 +177,50 @@ def test_gui_switches_to_system_comparison(qapp: QApplication, tmp_path: Path) -
     assert vals["main_datetime_col"] == 1
     assert vals["main_value_col"] == 2
     window.close()
+
+
+def test_system_comparison_plotly_escapes_html_in_labels(tmp_path: Path) -> None:
+    """B24: system names and value label with <, >, & must be HTML-escaped in Plotly."""
+    merged_df = pd.DataFrame(
+        {
+            "Datetime": pd.date_range("2025-07-21 12:00:00", periods=5, freq="1s"),
+            "Value_Main": [10.0, 10.1, 10.2, 10.1, 10.0],
+            "Value_Reference": [9.9, 10.0, 10.1, 10.0, 9.9],
+            "Delta": [0.1, 0.1, 0.1, 0.1, 0.1],
+        }
+    )
+    stats = compute_system_comparison_stats(
+        merged_df,
+        time_system_label="UTC",
+        value_label="Pitch <deg> & 1",
+    )
+    config = SystemComparisonConfig(
+        main_path=tmp_path / "main.csv",
+        reference_path=tmp_path / "ref.csv",
+        output_folder=tmp_path,
+        main_name="Main <A> & 1",
+        reference_name="Ref <B> & 2",
+    )
+
+    fig = make_system_comparison_plotly_figure(merged_df, stats, config)
+
+    escaped_main = "Main &lt;A&gt; &amp; 1"
+    escaped_ref = "Ref &lt;B&gt; &amp; 2"
+
+    annotation_texts = [str(ann.text) for ann in fig.layout.annotations]
+    joined_annotations = "\n".join(annotation_texts)
+    assert f"{escaped_main} vs. {escaped_ref}" in joined_annotations
+    assert f"Delta ({escaped_main} − {escaped_ref})" in joined_annotations
+    assert "<A>" not in joined_annotations
+    assert "<B>" not in joined_annotations
+
+    table_cells = [str(cell) for col in fig.data[0].cells.values for cell in col]
+    joined_table = "\n".join(table_cells)
+    assert escaped_main in joined_table
+    assert escaped_ref in joined_table
+    assert "<A>" not in joined_table
+    assert "<B>" not in joined_table
+
+    yaxis_title = str(fig.layout.yaxis.title.text)
+    assert yaxis_title == "Pitch &lt;deg&gt; &amp; 1"
+    assert "<deg>" not in yaxis_title

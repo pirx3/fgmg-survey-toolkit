@@ -410,7 +410,11 @@ def _build_comparison_plotly_table(
 ) -> go.Table:
     headers = ["Series", "Mean", "SD ±2σ (95%)", "Min", "Max"]
     cells = [
-        [config.main_name, config.reference_name, "Delta (Main − Ref)"],
+        [
+            escape_plotly_html(config.main_name),
+            escape_plotly_html(config.reference_name),
+            "Delta (Main − Ref)",
+        ],
         [
             f"{stats.main_mean:.4f}",
             f"{stats.ref_mean:.4f}",
@@ -449,6 +453,9 @@ def make_system_comparison_plotly_figure(
         f"Mean Δ: {stats.delta_mean:+.3f} (±{stats.delta_sd2:.3f} 2σ, RMS {stats.delta_rms:.3f})"
     )
 
+    safe_main = escape_plotly_html(config.main_name)
+    safe_ref = escape_plotly_html(config.reference_name)
+
     fig = make_subplots(
         rows=3,
         cols=1,
@@ -462,8 +469,8 @@ def make_system_comparison_plotly_figure(
         vertical_spacing=0.08,
         subplot_titles=(
             "Comparison Summary",
-            f"{config.main_name} vs. {config.reference_name}",
-            f"Delta ({config.main_name} − {config.reference_name})",
+            f"{safe_main} vs. {safe_ref}",
+            f"Delta ({safe_main} − {safe_ref})",
         ),
     )
 
@@ -507,7 +514,7 @@ def make_system_comparison_plotly_figure(
     )
     fig.add_hline(y=0.0, line_dash="dot", line_color="grey", row=3, col=1)
 
-    fig.update_yaxes(title_text=stats.value_label, row=2, col=1)
+    fig.update_yaxes(title_text=escape_plotly_html(stats.value_label), row=2, col=1)
     fig.update_yaxes(title_text="Delta", row=3, col=1)
     fig.update_xaxes(title_text=f"Time ({stats.time_system_label})", row=3, col=1)
     fig.update_layout(
