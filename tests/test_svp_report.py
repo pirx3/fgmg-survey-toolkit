@@ -32,6 +32,7 @@ from fgmg_survey_toolkit.core.models import (
 )
 from fgmg_survey_toolkit.core.project import ProjectConfig
 from fgmg_survey_toolkit.core.readers import (
+    SUPPORTED_SVP_EXTENSIONS,
     decimal_degrees_to_ddm,
     discover_svp_files,
     extract_probe_type,
@@ -778,3 +779,22 @@ def test_plotly_subtitle_omits_blank_time_and_utc(tmp_path: Path) -> None:
         assert " | 29/06/2025 | " in title_no_time
         assert "UTC" not in title_no_time
         assert "  " not in title_no_time
+
+
+def test_run_svp_report_empty_dir_error_lists_all_supported_extensions(
+    tmp_path: Path,
+) -> None:
+    """Empty-folder FileNotFoundError lists every extension in SUPPORTED_SVP_EXTENSIONS."""
+    empty_dir = tmp_path / "empty_casts"
+    empty_dir.mkdir()
+    out_dir = tmp_path / "out_empty"
+
+    with pytest.raises(FileNotFoundError) as exc_info:
+        run_svp_report(SvpReportConfig(input_path=empty_dir, output_folder=out_dir))
+
+    message = str(exc_info.value)
+    assert ".all" in SUPPORTED_SVP_EXTENSIONS
+    assert ".kmall" in SUPPORTED_SVP_EXTENSIONS
+    for ext in SUPPORTED_SVP_EXTENSIONS:
+        assert ext in message
+    assert ", ".join(sorted(SUPPORTED_SVP_EXTENSIONS)) in message

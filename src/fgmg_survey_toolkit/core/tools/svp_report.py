@@ -28,6 +28,7 @@ from fgmg_survey_toolkit.core.models import (
     emit_log,
 )
 from fgmg_survey_toolkit.core.readers.svp import (
+    SUPPORTED_SVP_EXTENSIONS,
     decimal_degrees_to_ddm,
     discover_svp_files,
     read_svp_file,
@@ -690,8 +691,9 @@ def run_svp_report(
     """Run SVP report generation on a single file or a folder of supported SVP files."""
     files = discover_svp_files(config.input_path)
     if not files:
+        exts = ", ".join(sorted(SUPPORTED_SVP_EXTENSIONS))
         raise FileNotFoundError(
-            f"No supported SVP files (.unb, .asvp, .s01, .m1) found in: {config.input_path}"
+            f"No supported SVP files ({exts}) found in: {config.input_path}"
         )
 
     out_dir = Path(config.output_folder)
